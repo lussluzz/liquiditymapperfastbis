@@ -47,10 +47,10 @@ test('the prompt keeps the assistant inside its bounds', () => {
     assert.ok(SETUP_PROMPT.includes(rule), rule);
   }
   assert.ok(!/HyperLiquidMap/i.test(SETUP_PROMPT), 'the repository is named by its own name');
-  // One line a step, and steps 1 to 7 in order (an assistant follows them by number: "go to step 5").
+  // One line a step, and steps 1 to 8 in order (an assistant follows them by number: "go to step 5").
   const steps = [...SETUP_PROMPT.matchAll(/^(\d)\. /gm)].map(m => Number(m[1]));
-  assert.deepEqual(steps, [1, 2, 3, 4, 5, 6, 7]);
-  for (const target of [...SETUP_PROMPT.matchAll(/step (\d)/g)].map(m => Number(m[1]))) assert.ok(target >= 1 && target <= 7);
+  assert.deepEqual(steps, [1, 2, 3, 4, 5, 6, 7, 8]);
+  for (const target of [...SETUP_PROMPT.matchAll(/step (\d)/g)].map(m => Number(m[1]))) assert.ok(target >= 1 && target <= 8);
 });
 
 test('the Node.js versions the prompt asks for are the ones the start script accepts', () => {
@@ -62,7 +62,8 @@ test('the Node.js versions the prompt asks for are the ones the start script acc
   assert.equal(NODE_TOO_OLD('v22.12.0'), 'LiquidityMapperFast needs Node.js 22.13 or later on the 22 line, or 23.4 or later; this is v22.12.0. Install the current LTS from https://nodejs.org/en/download, then start it again.');
   const pkg = JSON.parse(read('package.json')) as { engines: { node: string }; scripts: Record<string, string> };
   assert.equal(pkg.engines.node, '^22.13.0 || >=23.4.0');
-  assert.equal(pkg.scripts.live, 'node build/tools/scripts/start-live.mjs');
+  // The collector marks on threads sized to the computer, not on the server's one thread (Research_Findings.md 2026-12-05).
+  assert.equal(pkg.scripts.live, 'node --v8-pool-size=0 --concurrent-marking-max-worker-num=0 build/tools/scripts/start-live.mjs');
   assert.ok(read('scripts', 'start-live.mts').includes('loadsSqlite'), 'the start script checks the version before it loads node:sqlite');
 });
 
