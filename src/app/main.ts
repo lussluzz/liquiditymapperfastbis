@@ -101,6 +101,10 @@ import { PositionsSource, positionsUrls } from './positions/source.ts';
 import { createPositionsToggle } from './positions/toggle.ts';
 import { positionsStatus } from './positions/words.ts';
 import { PositionsPane } from './panes/positions-pane.ts';
+import { PositionsRange } from './positions/range-card.ts';
+import { DayPrices } from './positions/day-price.ts';
+import { BLOCK_MS } from './positions/format.ts';
+import { priceTarget } from '../shared/price-history.ts';
 import { pixelRatio } from './pixel-ratio.ts';
 import './positions/positions.css';
 import { takePatreonReturn } from './plus/patreon.ts';
@@ -249,7 +253,9 @@ async function main(): Promise<void> {
   const positionsToggle = positions ? createPositionsToggle(positions, () => positionsStatus(positions)) : null;
   if (positions && positionsToggle) {
     toolbar.placePositions(positionsToggle.root);
+    toolbar.positionsOffered = () => positions.offered;
     heat.positionsLayer = (ctx, pw, ph) => { positions.paintOnMap(ctx, heat.view, pw, ph, pixelRatio()); };
+    heat.positionsOver = (ctx, pw, ph) => { positions.paintOver(ctx, heat.view, pw, ph, pixelRatio()); };
     heat.positionsLegend = (ctx, room) => positions.legend(ctx, room);
   }
   /** The positions' pane under the map (made once the layout is, below), and whether it has joined the layout (after the first `layout()`). */
@@ -467,6 +473,16 @@ async function main(): Promise<void> {
   const range = new RangeTool(store, hub); range.anchorOf = () => toolbar.rangeButton; range.mapWindow = () => ({ t0: heat.view.t0, t1: heat.view.t1 });
   heat.range = range; cvd.range = range; for (const pane of [depth, oi, delta, ls, funding, lt, bars, script]) pane.useRange(range);
   toolbar.onRange = () => range.toggle();
+  // The +PnL positions first in the panel while they are drawn, and the pane's own summary: whole 6-hour blocks (positions/range-card.ts).
+  if (positions && positionsPane) {
+    const pane = positionsPane, prices = new DayPrices(() => priceTarget(currentCoin(), store.state.marketId, 'perp')?.id ?? '',
+      (id, from, to) => hub.source.priceHistory ? hub.source.priceHistory(id, '1h', from, to).then(a => a.candles) : Promise.resolve([]), () => range.refreshHeld());
+    const card = new PositionsRange(positions, prices);
+    pane.useRange(range); range.lead = card; card.onChosen = () => range.redraw();
+    range.useProvider({ pane: 'positions', title: () => t('+PnL positions'), shown: () => positions.shown, barMs: () => BLOCK_MS, lines: sel => card.paneLines(sel) });
+    const again = (): void => range.refreshHeld();
+    positions.source.listen(again); positions.prefs.subscribe(again); plus().subscribe(again);
+  }
   // A drag in the Delta pane sums up its own candles (range/delta-lines.ts): what it drew, in its own terms.
   const deltaSummary = new DeltaRangeSummary();
   range.useProvider({
@@ -866,6 +882,8 @@ async function main(): Promise<void> {
   };
   script.onRowsChanged = () => layout();
 
+  /** A Range selection is being dragged (the `range` subscription below). */
+  let rangeDragging = false;
   /** The Bar stats rows the pane was last sized for: which, grouped or not, which kinds folded. */
   let tableShape = `${store.state.barStats.join(',')}|${store.state.barStatOptions.grouped}|${store.state.barStatOptions.folded.join(',')}`;
   // The Flow history sits under the map on a phone's Map tab: switched on from any of its switches there, that tab opens so it is seen.
@@ -985,7 +1003,15 @@ async function main(): Promise<void> {
     if (changed.has('barStatOptions') || changed.has('footprint') || changed.has('barStats')) bars.refresh();
     if (changed.has('sizeBars') || changed.has('sizesTable') || changed.has('footprint')) sizes.settingsChanged();
     if (changed.has('grouping') || changed.has('ladderMode') || changed.has('ladderShow') || changed.has('ladderCurves') || changed.has('cvd') || changed.has('pullStack') || changed.has('ladderVenue') || changed.has('ladderVenues') || changed.has('disabledVenues') || changed.has('scope')) { ladder.invalidate(); ladder.syncControls(); }
-    if (changed.has('range')) { heat.invalidate(); oi.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); script.invalidate(); cvd.invalidate(); }
+    if (changed.has('range')) {
+      // A drag that goes on moves only its box and its size tag, which are the map's pointer layer, and the bands across the panes; its first and
+      // last moves draw the map whole (a volume profile column shades the selection made on it). Each move drew the whole map, 31-36 % of a drag
+      // (2026-12-07: frames of 33 ms and up for a tenth of it).
+      const dragging = state.range?.draft === true;
+      if (dragging && rangeDragging) heat.invalidateHover(); else heat.invalidate();
+      rangeDragging = dragging;
+      oi.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); script.invalidate(); cvd.invalidate(); sizes.invalidate(); positionsPane?.invalidate();
+    }
     if (changed.has('hover')) { heat.invalidateHover(); oi.invalidate(); delta.invalidate(); ls.invalidate(); funding.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); sizes.invalidate(); script.invalidate(); positionsPane?.invalidate(); cvd.syncHover(); }
     if (changed.has('fundingVenue') || changed.has('fundingTable')) funding.settingsChanged();
     if (['show', 'timeframe', 'oiFine', 'range', 'replay'].some(k => changed.has(k as never))) funding.invalidate();

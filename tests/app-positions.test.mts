@@ -15,9 +15,9 @@ import { legendSentence, legendTitle, positionsLegend } from '../src/app/positio
 import { HELP } from '../src/app/help.ts';
 import { SECTIONS, readingMinutes, sectionsShown } from '../src/app/guide/content.ts';
 import { buildIndex, entriesOf, search } from '../src/app/guide/search.ts';
-import { pressPositions, positionsAbsent, positionsSwitch } from '../src/app/positions/switch.ts';
+import { pressPositions, positionsAbsent, positionsStand, positionsSwitch } from '../src/app/positions/switch.ts';
 import { POSITIONS_STORE, PositionsPrefs, readPositionsSettings } from '../src/app/positions/settings.ts';
-import { AT_ONCE, DOTS_BYTES_MAX, DOTS_KEPT, FAILED_WAIT_MS, FILE_BYTES_MAX, PositionsSource, TODAY_EVERY_MS, TODAY_FLOOR_MS, linkRefused, linkedPositionsFetch, positionsRead, positionsUrls } from '../src/app/positions/source.ts';
+import { AT_ONCE, DOTS_BYTES_MAX, FAILED_WAIT_MS, FILE_BYTES_MAX, PositionsSource, TODAY_EVERY_MS, TODAY_FLOOR_MS, linkRefused, linkedPositionsFetch, positionsRead, positionsUrls } from '../src/app/positions/source.ts';
 import { DataLink, linkable, type LinkSource } from '../src/app/plus/link.ts';
 import { Positions, type PositionsEnv } from '../src/app/positions/positions.ts';
 import { createPositionsToggle } from '../src/app/positions/toggle.ts';
@@ -127,7 +127,12 @@ test('the switch: hidden without the tiers (the page before the launch), the Plu
   assert.equal(positionsSwitch({ tiers: true, service: true, phone: false, ent: 9, on: false }), 'locked');
   assert.equal(positionsSwitch({ tiers: true, service: true, phone: false, ent: 10, on: false }), 'off');
   assert.equal(positionsSwitch({ tiers: true, service: true, phone: false, ent: 100, on: true }), 'on');
-  assert.deepEqual((['hidden', 'locked', 'off', 'on'] as const).map(pressPositions), ['none', 'plus', 'switch', 'switch']);
+  assert.deepEqual((['hidden', 'locked', 'off', 'on'] as const).map(s => pressPositions(s, false)), ['none', 'plus', 'switch', 'switch']);
+  assert.deepEqual((['hidden', 'locked', 'off', 'on'] as const).map(s => pressPositions(s, true)), ['none', 'plus', 'say', 'say'], 'on another coin the press of a member says BTC only and leaves the switch as it is');
+  // The pane stands while switched on, except on another coin (owner, 2026-12-08); a replay or Plus gone leaves it, saying why.
+  for (const absent of [null, 'replay', 'locked'] as const) assert.equal(positionsStand({ state: 'on', on: true, absent }), true);
+  assert.equal(positionsStand({ state: 'on', on: true, absent: 'other-coin' }), false); assert.equal(positionsStand({ state: 'locked', on: true, absent: 'other-coin' }), false);
+  assert.equal(positionsStand({ state: 'off', on: false, absent: null }), false); assert.equal(positionsStand({ state: 'hidden', on: true, absent: null }), false);
   assert.equal(positionsAbsent({ coin: 'ETH', replay: false, ent: 10 }), 'other-coin');
   assert.equal(positionsAbsent({ coin: 'BTC', replay: true, ent: 10 }), 'replay');
   assert.equal(positionsAbsent({ coin: 'BTC', replay: false, ent: 0 }), 'locked');
@@ -137,7 +142,7 @@ test('the switch: hidden without the tiers (the page before the launch), the Plu
 test('without the tiers the page builds nothing of it: no button, no pane, no hook, no request, and the Chart deck as it was', () => {
   const main = fs.readFileSync('src/app/main.ts', 'utf8'), toolbar = fs.readFileSync('src/app/toolbar.ts', 'utf8');
   assert.match(main, /const positions = plusTiers\(\) \? new Positions\(/);
-  assert.match(main, /if \(positions && positionsToggle\) \{\n\s+toolbar\.placePositions\(positionsToggle\.root\);\n\s+heat\.positionsLayer = /, 'the button and the dots only under the tiers');
+  assert.match(main, /if \(positions && positionsToggle\) \{\n\s+toolbar\.placePositions\(positionsToggle\.root\);\n\s+toolbar\.positionsOffered = \(\) => positions\.offered;[^\n]*\n\s+heat\.positionsLayer = /, 'the button and the dots only under the tiers');
   assert.match(main, /if \(positions\) \{\n\s+const pane = positionsPane = new PositionsPane\(/, 'the pane only under the tiers');
   assert.match(toolbar, /\.\.\.\(liqLevelsUrl\(\) \? \[sp\.liqLevels\] : \[\]\), \.\.\.\(this\.#positions \? \[this\.#positions\] : \[\]\), sp\.absorption\]/);
   assert.match(toolbar, /#positions: HTMLElement \| null = null;/, 'empty until the page hands a button over');
@@ -789,11 +794,13 @@ function sizedService(days: Record<string, number>, today?: { day: string; n: nu
   };
   return { fetch, dotsAsked };
 }
+/** The budget these tests have: four days of 250,000. */
+const DOTS_KEPT = 1_000_000;
 /** A source over `sizedService(days, today)`, the dots it held each time what it holds changed, and a view to look at (asked for a few times). */
 function sizedSource(days: Record<string, number>, today?: { day: string; n: number }) {
   const s = sizedService(days, today), changes: number[] = [];
   let now = END;
-  const source = new PositionsSource({ fetch: s.fetch, now: () => now, pass: () => PASS, urls: () => positionsUrls(LEVELS) });
+  const source = new PositionsSource({ fetch: s.fetch, now: () => now, pass: () => PASS, urls: () => positionsUrls(LEVELS), kept: DOTS_KEPT });
   source.listen(() => { changes.push(source.heldDots()); });
   // Asked for round after round until two rounds change nothing (a round's reads come within its first timer turn here).
   const view = async (from: string, to: string): Promise<void> => {
@@ -810,7 +817,7 @@ function sizedSource(days: Record<string, number>, today?: { day: string; n: num
 }
 
 test('the budget of dots: four days of 250,000 fill it exactly, and a fifth day coming into view still comes, the days out of view letting it in', async () => {
-  assert.equal(DOTS_KEPT, 1_000_000); assert.equal(MAX_DOTS, 250_000);
+  assert.equal(MAX_DOTS, 250_000);
   const q = 250_000, r = sizedSource({ '2026-11-20': q, '2026-11-21': q, '2026-11-22': q, '2026-11-23': q, '2026-11-26': q });
   await r.view('2026-11-20', '2026-11-24');
   assert.deepEqual(r.held(), ['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23']);
@@ -1041,7 +1048,7 @@ test('one hit test for hover and click: half-open at the 6-hour boundaries, toda
   const pane = fs.readFileSync('src/app/panes/positions-pane.ts', 'utf8');
   // One list for both: the click reads the bars the last paint gave the hover.
   assert.match(pane, /const bars = days\.flatMap\(d => d\.bars\), scale = countScale\(bars, v\.t0, v\.t1\);\s+this\.#bars = bars;/);
-  assert.match(pane, /hovered = hv && hv\.source === 'positions' \? blockAt\(bars, hv\.t, now\)/);
+  assert.match(pane, /under = hv && hv\.source === 'positions' \? blockAt\(bars, hv\.t, now\)/);
   // And the pointer read as the hover reads it (TimePane's pointermove): nothing left of the plot, the plot's right edge over the axis.
   assert.match(pane, /const hit = x < 0 \? null : blockAt\(this\.#bars, this\.view\.tOf\(Math\.min\(x, this\.plotW\), this\.plotW\), pageNow\(\)\)/);
   const lower = fs.readFileSync('src/app/panes/lower-panes.ts', 'utf8');
@@ -1057,7 +1064,7 @@ test('the card\'s program is built beside the page and its limits are checked; a
   assert.match(gl, /const dims = gl\.getParameter\(gl\.MAX_VIEWPORT_DIMS\) as Int32Array \| null, renderbuffer = gl\.getParameter\(gl\.MAX_RENDERBUFFER_SIZE\) as number \| null;\s+if \(!dims \|\| dims\.length < 2 \|\| !renderbuffer\) return null;/);
   // A card that cannot draw a picture hands the script the dots placed again with its merging.
   const layer = fs.readFileSync('src/app/positions/layer.ts', 'utf8');
-  assert.match(layer, /if \(this\.#drawCard\(c, placed, looks, o\.palette, ratio, MARGIN, w, h, at\)\) return \{ path: 'gl'[^}]*\};\s+\}\s+const placed = placeDots\(o\.sets, plot, \{ margin: MARGIN, group: o\.group, \.\.\.span \}\)/);
+  assert.match(layer, /if \(this\.#drawCard\(c, placed, looks, o\.palette, ratio, MARGIN, w, h, at\)\) return \{ path: 'gl'[^}]*\};\s+\}[\s\S]{0,700}?const placed = o\.items && !many \? placePicked\(o\.items, plot, MARGIN\) : placeDots\(o\.sets, plot, \{ margin: MARGIN, group: o\.group, \.\.\.span, /);
   const toolbar = fs.readFileSync('src/app/toolbar.ts', 'utf8');
   assert.match(toolbar, /\.\.\.\(this\.#positions && !isPhone\(\) \? \[this\.#positions\] : \[\]\)/, 'in the Settings sheet\'s Chart tiles where the panes keep the desktop\'s arrangement');
 });
