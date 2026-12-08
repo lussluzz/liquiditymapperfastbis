@@ -196,7 +196,8 @@ test('a switch Everyone <-> +PnL both ways, through the split and out of it: eac
     assert.equal(left.long, amount, `${name}: the left lane at [90, 100)`);
     const kind = src.levels!.kind, box = stripeBoxLines(left, kind, 100, src.standing(), kind === 'both' ? src.partStandings() : null, side => side === 'long', f.plan.lanes[0]!.whose);
     assert.equal(after(box, 'At this level'), dollars(amount), `${name}: the left lane's reading`);
-    assert.equal(after(box, kind === 'liq' ? 'Positions' : 'Positions and orders'), String(amount === E ? 5 : 1), `${name}: its count`);
+    if (kind === 'liq') assert.ok(box.some(l => amount === E ? l.label === '4 other wallets' || (l.label === 'Wallets' && l.text === '5') : l.text === '1 wallet holds all of it'), `${name}: its count`);
+    else assert.equal(after(box, 'Positions and orders'), String(amount === E ? 5 : 1), `${name}: its count`);
     const title = kind === 'liq' ? 'Long liquidations' : 'Long liquidations and stops';
     assert.deepEqual(titles(box), [f.plan.lanes[0]!.whose ? `${title} · ${f.plan.lanes[0]!.whose}` : title], `${name}: its group named under Everyone | +PnL only`);
     if (rightAmount === null) { assert.equal(f.right, null, `${name}: no right lane`); continue; }
@@ -266,7 +267,7 @@ test('a stripe with no room (a compact map) keeps one lane, everyone\'s; two gro
 
 test('the map draws the stripe through its painter and takes only what it painted, and the reading comes from the lane painted under the pointer', () => {
   const heat = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8');
-  assert.match(heat, /stripeLanesOf\(state, view, COMPACT \? 0 : pw - x0\);\n    let note = stripeNote\(src, view, pair, plan\);/);
+  assert.match(heat, /stripeLanesOf\(state, view, COMPACT \? 0 : pw - x0\);[\s\S]{0,400}?let note = stripeNote\(src, view, pair, plan, phone\);/);
   assert.match(heat, /this\.#liqLanes = null; this\.#liqNoteBox = null;\n    const ask = liveAsk/, 'no lane answers the pointer before this frame draws it (another coin, a replay)');
   assert.match(heat, /this\.#liqLanes = painted;\n        if \(painted\.captions\) this\.#placeLiqCaptions\(ctx, painted\.captions, pw\);/);
   assert.match(heat, /if \(lanes\.length\) this\.#laneEdge = Math\.min\(\.\.\.lanes\.map\(l => l\.x0\), \.\.\.\(this\.#liqPinned \? \[\] : this\.#liqPlates \?\? \[\]\)\.map\(pl => pl\.x\)\);/, 'pinned plates (a phone) stand under the tools, so only the lanes move them');

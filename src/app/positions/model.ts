@@ -95,6 +95,22 @@ export function leadOf(longs: number, shorts: number): Lead {
 /** Whether a dot of group code `code` (`DOT_GROUP`) is one of `group`'s: Everyone takes every dot, the unlabelled and the other bands among them. */
 export const dotShown = (code: number, group: PositionsGroup): boolean => group === 'all' ? code > 0 : code === DOT_GROUP[group];
 
+/** The sizes offered for the smallest position shown. */
+export const MIN_SIZES: readonly number[] = [10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000];
+/** The dots of `d` worth at least `minUsd` each (at their day's snapshot), in the same order; `d` itself where that is all of them. */
+export function dotsFrom(d: PositionsDots, minUsd: number): PositionsDots {
+  if (!(minUsd > 0)) return d;
+  let n = 0;
+  for (let i = 0; i < d.n; i++) if (d.usd[i]! >= minUsd) n++;
+  if (n === d.n) return d;
+  const t = new Float64Array(n), price = new Float64Array(n), usd = new Float64Array(n), side = new Int8Array(n), group = new Uint8Array(n);
+  for (let i = 0, k = 0; i < d.n; i++) {
+    if (d.usd[i]! < minUsd) continue;
+    t[k] = d.t[i]!; price[k] = d.price[i]!; usd[k] = d.usd[i]!; side[k] = d.side[i]!; group[k++] = d.group[i]!;
+  }
+  return { ...d, n, t, price, usd, side, group };
+}
+
 /** The first index of `arr` (its first `n` values, ascending) at or after `value`. */
 export function lowerBound(arr: Float64Array, n: number, value: number): number {
   let lo = 0, hi = n;

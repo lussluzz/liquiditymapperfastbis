@@ -777,10 +777,14 @@ dialog.shot::backdrop { background: transparent; }
 .shot-hint[hidden] { display: none; }
 .shot-hint strong { font-size: clamp(28px, 4.4vw, 58px); font-weight: 700; letter-spacing: .01em; color: #fff; }
 .shot-hint span { font-size: 13px; color: rgba(255, 255, 255, .78); }
-.shot-bar { position: absolute; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; max-width: calc(100vw - 16px); padding: 6px; border-radius: var(--radius); background: rgba(22, 25, 31, .94); border: 1px solid rgba(255, 255, 255, .1); box-shadow: 3px 3px 0 var(--shadow); }
+.shot-bar { position: absolute; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; width: max-content; cursor: grab; max-width: min(820px, calc(100vw - 16px)); padding: 6px; border-radius: var(--radius); background: rgba(22, 25, 31, .94); border: 1px solid rgba(255, 255, 255, .1); box-shadow: 3px 3px 0 var(--shadow); }
 .shot-bar[hidden] { display: none; }
 .shot-group { display: flex; align-items: center; gap: 2px; padding: 0 6px; border-left: 1px solid rgba(255, 255, 255, .12); }
-.shot-group:first-child { border-left: 0; padding-left: 0; }
+.shot-group { cursor: default; }
+.shot-grip + .shot-group { border-left: 0; padding-left: 0; }
+/* The bar's grip: the bar moves by it, and by any part of it that is not a control. */
+.shot-grip { align-self: stretch; flex: none; width: 18px; min-height: 34px; touch-action: none; border-radius: var(--radius); background: radial-gradient(circle, rgba(255, 255, 255, .6) 1.4px, transparent 1.8px) center / 6px 6px; background-clip: content-box; padding: 6px 3px; box-sizing: border-box; }
+.shot-grip:hover { background-color: rgba(255, 255, 255, .12); }
 .shot-group[hidden], .shot-bar [hidden] { display: none; }
 .shot-label { color: rgba(255, 255, 255, .6); font-size: 11px; margin-right: 6px; }
 .shot-group input[type=range] + .shot-label { margin-left: 6px; }
@@ -941,6 +945,10 @@ table.keys td:first-child { width: 34%; white-space: nowrap; }
 .pane.heat .liq-kind[hidden] { display: none; }
 .pane.heat .liq-kind::after { content: ""; position: absolute; right: 8px; top: 50%; width: 9px; height: 9px; margin-top: -4.5px; background: currentColor; -webkit-mask: var(--mark-chevron) center / contain no-repeat; mask: var(--mark-chevron) center / contain no-repeat; }
 .pane.heat .liq-kind.locked { padding-left: 24px; }
+/* A phone's, under the map's legend (heat-pane.ts `#placeLiqPhone`): a finger's height. */
+.pane.heat .liq-kind.liq-phone, :root[data-frame="bevel"] .pane.heat .liq-kind.liq-phone { left: 8px; max-width: calc(100% - var(--gutter, 0px) - 84px); height: 34px; padding: 0 28px 0 11px; font-size: 13px; line-height: 32px; }
+.pane.heat .liq-kind.liq-phone.locked { padding-left: 28px; }
+.pane.heat .liq-kind.liq-phone::after { right: 11px; }
 .pane.heat .liq-kind.locked::before, .plus-tag.locked::before, .menu-item .tag.locked::before { content: ""; background: currentColor; -webkit-mask: var(--mark-lock) center / contain no-repeat; mask: var(--mark-lock) center / contain no-repeat; }
 .pane.heat .liq-kind.locked::before { position: absolute; left: 8px; top: 50%; width: 11px; height: 11px; margin-top: -5.5px; }
 /* In the Bevel frame the corner tools are 23 px and cast no shadow (their bevel is the edge): the button too. */
@@ -974,6 +982,10 @@ button.author-link.plus-tile { align-items: flex-start; height: auto; background
 /* What a member has, a line each; and Remove, last and quiet. */
 .pp-body .pt-status.ok { font-weight: 650; }
 .pp-list { display: flex; flex-direction: column; gap: 6px; margin: -4px 0 4px; padding: 0 0 0 23px; list-style: none; }
+/* On a phone each line opens its feature (plus/panel.ts `plusDoors`). */
+.pp-list.pp-doors { gap: 0; margin: 0; padding: 0; }
+.pp-door { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 46px; padding: 0 12px; text-align: left; }
+.pp-list.pp-doors > li + li { margin-top: 8px; }
 .pp-quiet { justify-content: center; }
 .pp-body .pp-quiet > .pp-small { border-color: transparent; border-image: none; background: none !important; box-shadow: none; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
 .pp-body .pp-quiet > .pp-small:hover { color: var(--text); }
@@ -1360,6 +1372,15 @@ ol.steps { margin: 6px 0 10px; padding-left: 20px; display: grid; gap: 8px; line
 .ctl .size-ctl .size-sign { width: auto; }
 .ctl .size-ctl .size-value { flex: none; width: 58px; padding: 1px 4px; font-size: 11px; }
 .ctl .size-ctl .size-menu { width: 22px; padding: 1px 0 1px 2px; font-size: 11px; }
+.ctl .size-ctl :is(.size-value, .size-menu) { box-sizing: border-box; height: 20px; min-height: 0; }
+/* Its menu's arrow is drawn, in the middle of its box: the browser's own sat against one side and made the menu taller than the value (Karl, 2026-12-08). */
+:root:not([data-frame="bevel"]) .size-ctl { position: relative; }
+:root:not([data-frame="bevel"]) .size-ctl .size-menu { -webkit-appearance: none; appearance: none; padding: 0; }
+:root:not([data-frame="bevel"]) .size-ctl::after {
+  content: ""; position: absolute; right: 11px; top: 50%; width: 12px; height: 12px; margin-top: -6px; pointer-events: none;
+  background: var(--text); -webkit-mask: var(--mark-chevron) center / contain no-repeat; mask: var(--mark-chevron) center / contain no-repeat;
+}
+:root:not([data-frame="bevel"]) .ctl .size-ctl::after { right: 5px; }
 .panel .slider { display: flex; align-items: center; gap: 8px; width: 170px; }
 .panel .slider input { flex: 1; min-width: 0; accent-color: var(--ui); }
 .panel .slider output { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
