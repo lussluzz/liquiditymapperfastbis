@@ -172,6 +172,13 @@ test('unusual computes 24h net buying against 28-day 4h-rollup median, flags fre
   assert.equal(unusual([], rollup, now, 'pnl').status, 'empty');
   assert.equal(unusual(dayRows, rollup, end + 6 * HOUR + 1, 'pnl').status, 'old');
   assert.equal(unusual(dayRows.slice(5), rollup, now, 'pnl').status, 'incomplete'); // 19h / 24h = 79.2% < 80%
+  // When it should be back: 12 minutes more make the 19.2 hours it needs (looked for five minutes at a time), and a snapshot's own wait.
+  const short = unusual(dayRows.slice(5), rollup, now, 'pnl'), tail = dayRows[dayRows.length - 1]!;
+  assert.ok(short.status === 'incomplete');
+  assert.equal(short.back - tail.asOf - Math.max(0, tail.fetchedAt - tail.asOf), 15 * 60_000);
+  // A hole in the middle: it is back only once enough of the hole has left the window.
+  const holed = unusual(dayRows.filter((_, i) => i < 4 || i >= 11), rollup, now, 'pnl');
+  assert.ok(holed.status === 'incomplete' && holed.back - tail.asOf > 4 * 3_600_000 && holed.back - tail.asOf < 8 * 3_600_000);
   const shortHistory = unusual(dayRows, rollup.slice(-50), now, 'pnl');
   assert.equal(shortHistory.status, 'no-history');
   assert.equal(shortHistory.bands[0]!.usual, null);
@@ -576,7 +583,7 @@ test('GroupsPanel refuses to open or fetch in replay, and reserves a fixed stage
   } finally { stopReplay(); }
 
   const css = fs.readFileSync('src/app/positions/positions.css', 'utf8');
-  assert.match(css, /\.gf-stage\s*\{[^}]*min-height:\s*\d+px/, 'Groups panel reserves a steady stage min-height');
+  assert.match(css, /\.gf-say\s*\{[^}]*min-height:\s*\d+px/, 'Groups panel reserves a steady height for its sentence');
   const pane = fs.readFileSync('src/app/panes/positions-pane.ts', 'utf8');
   assert.match(pane, /!pos\.env\.replay\(\)\s*&&\s*!replaying\(\)/, 'positions pane hides Groups button in replay');
   assert.match(pane, /flows\.unusual\(now,\s*pos\.prefs\.value\.groupsSplit\)/, 'positions pane uses memoised GroupFlows.unusual');

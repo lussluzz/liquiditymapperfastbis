@@ -45,11 +45,11 @@ import { resolvePicks } from '../market-choice.ts';
 import { iconsOf, markLines, markSize, marksCoins, sameMarks, type AbsorptionMark, type MarkIcon } from '../absorption.ts';
 import { diamondRadius, liquidationCoins, liquidationHidden, liquidationLines, type Liquidation } from '../liquidations.ts';
 import { venueLabel } from '../venues.ts';
-import { describeSources } from '../cell-sources.ts';
+import { describeSources, type CellShare } from '../cell-sources.ts';
 import { anomalies, type Anomalies } from '../anomaly.ts';
 import { paintWatermark } from '../watermark.ts';
 import { FOOTPRINT_SETTLE_MS, FootprintData, FootprintLod, VENUE_LINES, candleBody, footprintLayout, footprintWant, paintFootprint, readBar, type FootprintLoad, rowCellAt, rowCellLines, statsMargin, visibilityFactor, type Bar as FootprintBar, type LodFrame, type RowCell } from './footprint.ts';
-import { layoutInfo, paintInfoBox, type InfoColor, type InfoLine, type InfoRect } from '../infobox.ts';
+import { layoutInfo, measureInfoBox, paintInfoBox, type InfoColor, type InfoLine, type InfoRect } from '../infobox.ts';
 import { TrapData, trapStatusText, trapText, type Trap } from '../traps.ts';
 import { GestureRecognizer, axisPinchScale, bindTouch, type GestureHandlers, type PinchInfo, type Pt } from '../touch.ts';
 import { PRICE_SPAN_SHARE, TIME_SPAN_MS, fitPrices, focusWindow, followPrice, holdPixel, limitFactor, liveEdgeShown, priceAtEdge, priceHeldAfter, priceRef, regionAt, wheelZoom, zoomedView } from './heat-zoom.ts';
@@ -92,6 +92,10 @@ import { FootprintMarks } from '../footprint/marks.ts';
 import { FootprintRuns, paintRuns } from '../footprint/runs.ts';
 import { cutForReplay, paintVwap, type VwapLine } from '../vwap/paint.ts';
 import { DRAG_MIN_PX, selects } from '../range/selection.ts';
+import { distancePct } from './ladder-info.ts';
+import { LevelSelect, type BandRegion } from '../liq-band/select.ts';
+import { between, bigOnes, columnName, walkSide, type BandRead } from '../liq-band/model.ts';
+import { CARD_W, OPEN_MS, REST_MS, REST_PX, cardHeight, mostOf, paintRestCard, rowHistory, venueShares, type RestCard } from '../heatmap/rest-card.ts';
 import { drawVenueMark } from '../venue-marks.ts';
 import { draftLabel } from '../range/stats.ts';
 import type { RangePoint, RangeTool } from '../range/tool.ts';
@@ -491,6 +495,10 @@ export class HeatPane {
   positionsLayer: ((ctx: CanvasRenderingContext2D, pw: number, ph: number) => void) | null = null;
   /** What the Range panel lights of them, over everything drawn on the plot (none at rest). */
   positionsOver: ((ctx: CanvasRenderingContext2D, pw: number, ph: number) => void) | null = null;
+  /** The dot under the pointer: its box, ahead of the heatmap's, and what it draws on the pointer's layer (positions/hover.ts). */
+  positionsHover: ((x: number, y: number, pw: number, ph: number, touch: boolean) => { lines: InfoLine[]; edge: string; y: number; r: number; over: boolean; moving: boolean; paint(ctx: CanvasRenderingContext2D): void } | null) | null = null;
+  /** The radius of the dot under the pointer, or null: a trade's bubble gives way to a dot no larger than it. */
+  positionsDot: ((x: number, y: number, pw: number, ph: number, touch: boolean) => number | null) | null = null;
   /** Their rows in the map's legend, in the legend's room (positions/legend.ts, set with the dots): drawn under the candle's figures. */
   positionsLegend: ((ctx: CanvasRenderingContext2D, room: number) => { width: number; height: number; paint(ctx: CanvasRenderingContext2D, x: number, y: number): void } | null) | null = null;
   /**
@@ -656,6 +664,52 @@ export class HeatPane {
   #drag: { x: number; y: number; shift: boolean; panning: boolean } | null = null;
   /** The Range tool (set by the page), and a selection being dragged here: where it began, and where a finger last was. */
   range: RangeTool | null = null;
+  /** A stretch of prices selected on the level stripes, the liquidation column or the book's profile (liq-band/select.ts). */
+  #bandSel = new LevelSelect({
+    regions: () => this.bandRegions(), price: () => this.#liqPrice(this.store.state), pOf: y => this.view.pOf(y, this.plotH), yOf: at => this.view.yOf(at, this.plotH),
+    plotH: () => this.plotH, palette: () => this.#palette, coin: () => currentCoin().coin, anchor: () => this.overlay,
+    onScreen: (x0, y0, x1, y1) => { const r = this.plotRect(), x = r?.x ?? 0, y = r?.y ?? 0; return { left: x + x0, top: y + y0, right: x + x1, bottom: y + y1 }; },
+    began: () => { this.range?.stop(); }, redraw: () => this.invalidateHover(),
+  });
+  #bandBook: { frame: unknown; key: string; read: BandRead } | null = null;
+
+  /** The columns a selection can be made on, as the last frame drew them: the stripe's lanes, the liquidation column's, the book's profile. */
+  bandRegions(): BandRegion[] {
+    const state = this.store.state, out: BandRegion[] = [], src = this.hub.liqLevels, painted = this.#liqLanes, pw = this.plotW;
+    if (replaying()) return out;
+    const region = (x0: number, x1: number, top: number, set: LiqSet, kind: ReturnType<typeof curveOf>, standing: () => LiqStanding | null, held: () => { levels: LiqLevels | null; taken: ReturnType<LiqSet['taken']> }): BandRegion => ({
+      key: `${kind}|${set.view.group}`, x0, x1, top, solo: false, column: { key: `${kind}|${set.view.group}`, kind, group: set.view.group },
+      read: () => { const s = set.state === 'ready' && set.levels ? standing() : null; return s && { usd: s, said: standingSaid(s, inCoins()) }; },
+      big: w => { const { levels, taken } = held(), s = set.state === 'ready' ? standing() : null; return levels && s ? bigOnes(levels, taken, inCoins() ? levelsInCoins(levels) : levels, s, w) : null; },
+      asOf: () => { const at = set.asOfs(); return kind === 'liq' ? at.liq : kind === 'both' ? Math.min(at.liq ?? Infinity, at.orders ?? Infinity) : at.orders; },
+    });
+    const ofSet = (x0: number, x1: number, top: number, set: LiqSet): BandRegion => region(x0, x1, top, set, curveOf(set.view), () => set.standing(), () => ({ levels: set.levels, taken: set.taken() }));
+    for (const l of painted?.lanes ?? []) out.push(ofSet(l.lane.x0, l.lane.x1, 0, l.set));
+    if (painted?.takes) out.push(region(painted.takes.lane.x0, painted.takes.lane.x1, 0, src, 'takes', () => src.takesStanding(), () => ({ levels: src.takes, taken: src.takesTaken() })));
+    const liqW = liqColumnW(state), bookW = profileColumnW(state);
+    if (liqColumnShown(state) && liqW >= PROFILE_W) {
+      if (this.#liqSubs) for (const sub of this.#liqSubs) out.push(ofSet(sub.x0, sub.x0 + sub.W, this.#liqHeadH, sub.set));
+      else if (this.#liqDrawnSet?.state === 'ready') out.push(ofSet(pw, pw + liqW, this.#liqHeadH, this.#liqDrawnSet));
+    }
+    if (state.levels && bookW >= PROFILE_W) out.push({ key: 'book', x0: pw + liqW, x1: pw + liqW + bookW, top: headBand(document.documentElement.dataset.frame, 2), solo: true, column: { key: 'book', kind: 'book', group: null }, read: (lo, hi) => this.#bookStanding(lo, hi), asOf: () => null });
+    return out;
+  }
+  /** The book's resting orders as the levels' sums are kept (asks above the price in the 'short' array, bids below in 'long'), over a stretch and up to the price. */
+  #bookStanding(lo: number, hi: number): BandRead | null {
+    const state = this.store.state, frame = state.levels, price = this.#liqPrice(state);
+    if (!frame || !(price > 0)) return null;
+    const p0 = Math.min(lo, price), p1 = Math.max(hi, price), step = Math.max(niceStep(hi - lo, 100), niceStep(p1 - p0, 800)), ids = this.#enabledIds(), key = `${lo}|${hi}|${Math.floor(p0 / step)}|${Math.floor(p1 / step)}|${step}|${inCoins()}|${ids.join()}`;
+    if (this.#bandBook?.frame === frame && this.#bandBook.key === key) return this.#bandBook.read;
+    const g = groupLevels(this.kernels, frame, ids, step, p0, p1, inCoins());
+    const sums = (rows: typeof g): LiqStanding => {
+      const n = g.nBins, k = new Int32Array(n), long = new Float64Array(n + 1), short = new Float64Array(n + 1);
+      for (let i = 0; i < n; i++) { k[i] = g.bin0 + i; long[i + 1] = long[i]! + rows.totalBid[i]!; short[i + 1] = short[i]! + rows.totalAsk[i]!; }
+      return { k, step, long, short };
+    };
+    const usd = sums(g), read = { usd, said: g.coins ? sums(g.coins) : usd };
+    this.#bandBook = { frame, key, read };
+    return read;
+  }
   #selecting: { x: number; y: number } | null = null;
   /** A drag on a volume profile column: where it began and on which (it selects whole rows of the column, over the column's window). */
   #columnSelect: { y: number; side: Side; i: number } | null = null;
@@ -696,6 +750,8 @@ export class HeatPane {
   /** The candles drawn while zoomed out (`zoomedRows`), and what they were made from. */
   #zoomed: { drawn: readonly CandleRow[]; chart: number; answer: PriceHistoryAnswer | null; tf: number; cut: number; forming: number; rows: CandleRow[] } | null = null;
   #strip: StripState | null = null;
+  /** Where the Volume bars along the foot begin as last drawn, null where there are none. */
+  get volumeTop(): number | null { return this.#strip?.top ?? null; }
   /** The market orders of the strip's candles pointed at (the footprint's statistics of the strip's markets, read on hover). */
   #orders = new StripOrderCache();
   /** The volume profile's tags on the price axis, placed with the key levels' and the VWAP's. */
@@ -855,7 +911,9 @@ export class HeatPane {
   /** The raster as the walls are read from it (the type of `#grid`). */
   get grid(): { data: Float32Array; w: number; h: number; bounds: Bounds; coins: boolean; floor: number } | null { return this.#grid; }
   /** Where the liquidity under the pointer comes from: asked of the worker once per map cell and kept while the pointer stays in it. */
-  #sources: { key: string; text: string } | null = null;
+  #sources: { key: string; text: string; items: CellShare[] } | null = null;
+  /** Where the pointer came to rest on the heat, and since when (heatmap/rest-card.ts). */
+  #rest: { t: number; price: number; x: number; y: number; since: number } | null = null;
   #sourcesAsked = '';
   /** Where a finger pinned the crosshair (the map's own coordinates), and the gesture in progress. */
   #pin: Pt | null = null;
@@ -1821,6 +1879,7 @@ export class HeatPane {
     this.#paintLiqReadout(ctx, state, ph);
     this.#paintCrosshair(ctx, state, pw, ph);
     this.#paintAnchorPreview(ctx, state, pw, ph);
+    this.#bandSel.paint(ctx);
     // The column boxes over both canvases (`#columnBoxes`), with a plain solid pen whatever was drawn before them; then only the size tag of
     // a Range being dragged, which a drag on a volume profile column has beside that column's box.
     if (this.#columnBoxes.length) { ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.lineWidth = 1; for (const paint of this.#columnBoxes) paint(ctx); this.#paintRangeLabel(ctx, state, pw, ph); }
@@ -5285,7 +5344,7 @@ export class HeatPane {
 
   #paintCrosshair(ctx: CanvasRenderingContext2D, state: AppState, pw: number, ph: number): void {
     this.#tpoCard = null;
-    const hv = state.hover; if (!hv) { this.#orders.rest(); return; }
+    const hv = state.hover; if (!hv) { this.#orders.rest(); this.#rest = null; return; }
     const p = this.#palette, v = this.view;
     const x = v.xOf(hv.t, pw), inX = x >= 0 && x <= pw, ownY = hv.source === 'heat' && hv.price !== null;
     // Replay: right of its moment everything is covered, so nothing there answers the pointer.
@@ -5298,7 +5357,7 @@ export class HeatPane {
     const axisX = this.#w - AXIS_W;
     if (ownY && y >= 0 && y <= ph) { ctx.fillStyle = p.text; ctx.fillRect(axisX + 1, y - 9, AXIS_W - 1, 18); ctx.fillStyle = p.bg; ctx.textAlign = 'left'; ctx.fillText(fmtPrice(hv.price!), axisX + 6, y); }
     let trapHit: Trap | null = null, rowHit: ReturnType<HeatPane['footprintCellUnder']> = null, measured: ReturnType<TopProfile['readout']> = null, profiled: ProfileRowHit | null = null, stripped = -1;
-    let tpoHit: ReturnType<TpoLayer['hit']> = null;
+    let tpoHit: ReturnType<TpoLayer['hit']> = null, rested = false;
     const touch = hv.touch === true;
     if (touch && ownY && inX && y >= 0 && y <= ph) { ctx.strokeStyle = p.text; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1; }
     stripped = ownY && here ? this.#stripAt(x, y, ph, pw) : -1;
@@ -5306,8 +5365,11 @@ export class HeatPane {
     const marked = ownY && here && stripped < 0 ? this.scriptMarkAt(x, y, touch) : null;
     const absorbed = ownY && here && stripped < 0 && !marked ? this.#absorptionAt(x, y) : null;
     const forced = ownY && here && stripped < 0 && !absorbed ? this.#diamondAt(x, y) : null;
-    const hit = ownY && here && stripped < 0 && !absorbed && !forced ? this.#bubbleAt(x, y) : null;
+    const bubble = ownY && here && stripped < 0 && !absorbed && !forced ? this.#bubbleAt(x, y) : null, hit = bubble && this.#dotOver(bubble.r, x, y, pw, ph, touch) ? null : bubble;
     if (stripped < 0) this.#orders.rest();
+    // A position's dot comes ahead of everything spread over the map (the heat, the TPO, the profiles, the bands), and gives way to what is drawn over
+    // it: a script's mark, a liquidation, an absorption mark, a trade's bubble smaller than it, a footprint row.
+    const dotted = ownY && here && y >= 0 && y <= ph && stripped < 0 && !marked && !absorbed && !forced && !hit && !this.#trapUnder(x, hv.t, hv.price!, pw) && !this.#footprintUnder(x, hv.t, hv.price!, pw) ? this.positionsHover?.(x, y, pw, ph, touch) ?? null : null;
     if (stripped >= 0) { // a bar of the volume strip: it owns its rectangle, over whatever is drawn there
       const s = this.#strip!, bar = s.bars[stripped]!, whale = scaledUsd(state.barStatOptions.whaleUsd);
       const lines = stripLines(bar, { rows: s.rows, tf: s.tf, now: pageNow(), market: s.market, tfName: s.tfName, reports: s.reports, total: s.total, orders: this.#stripOrders(state, s, bar, whale), whaleUsd: whale });
@@ -5331,6 +5393,12 @@ export class HeatPane {
       ];
       // Beside a mouse pointer the box stands clear of the bubble; above a finger, so the hand does not cover it.
       paintInfoBox(ctx, lines, x, touch ? y - hit.r - 8 : y, { x0: 0, y0: 0, x1: pw, y1: ph }, p, { edge: buy ? p.candleUp : p.candleDown, gap: hit.r + 10, placement: touch ? 'up' : 'center' });
+    } else if (dotted) { // a position's dot: its own box and line
+      dotted.paint(ctx);
+      // Over or under the dot, on the side its line does not go (a finger's always over).
+      const over = touch || dotted.over;
+      paintInfoBox(ctx, dotted.lines, x, dotted.y + (over ? -dotted.r : dotted.r), { x0: 0, y0: 0, x1: pw, y1: ph }, p, { edge: dotted.edge, gap: 4, placement: over ? 'up' : 'down' });
+      if (dotted.moving) requestAnimationFrame(() => this.invalidateHover());
     } else if (ownY && here && state.tpo.on && (tpoHit = this.#tpo.hit(x, y, v, ph))) { // a block of the TPO: its half hour, its row and what they say
       this.#tpo.paintHit(ctx, tpoHit, v, pw, ph, p);
       // A finger has no right click: its box ends by saying a tap on it opens the block's menu (`#openTpoCard`).
@@ -5352,7 +5420,7 @@ export class HeatPane {
       const scripted = this.scriptHover(hv.t, y, touch);
       const liquidation = state.liqLevels.on ? this.#liquidationLines(state, x, y, ph, touch) : [];
       if (state.layer === 'liquidity' || liquidation.length || scripted.length) {
-        const lines: InfoLine[] = [{ label: t('Price'), text: fmtPrice(hv.price!) }];
+        const from = liquidation.length ? this.#liqPrice(state) : 0, lines: InfoLine[] = [{ label: t('Price'), text: from > 0 ? `${fmtPrice(hv.price!)} · ${distancePct(hv.price!, from)}` : fmtPrice(hv.price!) }];
         if (state.layer === 'liquidity') {
           const cell = this.valueAt(hv.t, hv.price!), side = bookSide(cell), source = side ? this.#sourceOf(hv.t, hv.price!, side) : '';
           if (cell && side) lines.push({ label: side === 'ask' ? t('Ask') : t('Bid'), text: amount(inUnits(Math.max(cell.bid, cell.ask), cell.price)), color: side === 'ask' ? 'above' : 'below', bold: true });
@@ -5360,9 +5428,13 @@ export class HeatPane {
         }
         lines.push(...liquidation);
         lines.push(...scripted);
-        paintInfoBox(ctx, lines, x, touch ? y - 24 : y, { x0: 0, y0: 0, x1: pw, y1: ph }, p, { placement: touch ? 'up' : 'center' });
+        // The drawer is the book's at that price: over the liquidation levels' stripe, which is not the book's, the box alone.
+        const lanes = this.#liqLanes, onLevels = [...(lanes?.lanes ?? []), ...(lanes?.takes ? [lanes.takes] : [])].some(l => x >= l.lane.x0 && x < l.lane.x1);
+        if (onLevels) paintInfoBox(ctx, lines, x, touch ? y - 24 : y, { x0: 0, y0: 0, x1: pw, y1: ph }, p, { placement: touch ? 'up' : 'center' });
+        else { this.#paintHeatBox(ctx, state, lines, hv.t, hv.price!, x, y, pw, ph, touch); rested = true; }
       }
     }
+    if (!rested) this.#rest = null;
     if (inX) { ctx.fillStyle = p.text; ctx.fillRect(x - 40, ph + 2, 80, 18); ctx.fillStyle = p.bg; ctx.textAlign = 'center'; ctx.fillText(clock(hv.t, true), x, ph + 11); }
   }
 
@@ -5608,8 +5680,12 @@ export class HeatPane {
     const x = this.view.xOf(hv.t, pw), y = this.view.yOf(hv.price, ph);
     if (x < 0 || x > pw || y < 0 || y > ph || this.#absorptionAt(x, y) || this.#diamondAt(x, y)) return null;
     const hit = this.#bubbleAt(x, y);
+    if (hit && this.#dotOver(hit.r, x, y, pw, ph, hv.touch === true)) return null;
     return hit ? hit.print.id.slice(0, hit.print.id.indexOf(':')) : null;
   }
+
+  /** Whether a position's dot answers the pointer ahead of a trade's bubble of radius `r` there: bubbles are drawn over the dots and let them show through. */
+  #dotOver(r: number, x: number, y: number, pw: number, ph: number, touch: boolean): boolean { const dot = this.positionsDot?.(x, y, pw, ph, touch) ?? null; return dot !== null && dot <= r; }
 
   /** The drawn bubble nearest the pointer, if the pointer is on it (a few pixels of slack for the small ones). */
   #bubbleAt(x: number, y: number): { r: number; print: Print } | null {
@@ -5632,10 +5708,48 @@ export class HeatPane {
     if (this.#sourcesAsked !== key) {
       this.#sourcesAsked = key;
       void this.hub.cell(ids, b.t0 + x * dt, b.t0 + (x + 1) * dt, b.p0 + y * dp, b.p0 + (y + 1) * dp).then(items => {
-        this.#sources = { key, text: describeSources(items, side) }; this.invalidate();
+        this.#sources = { key, text: describeSources(items, side), items }; this.invalidate();
       });
     }
     return '';
+  }
+
+  /**
+   * The heat's box at the pointer, and, once the pointer has rested there, the drawer under it (heatmap/rest-card.ts). The box stays where it
+   * was as the drawer opens: the drawer goes under it, or over it where there is no room below.
+   */
+  #paintHeatBox(ctx: CanvasRenderingContext2D, state: AppState, lines: readonly InfoLine[], at: number, price: number, x: number, y: number, pw: number, ph: number, touch: boolean): void {
+    const bounds = { x0: 0, y0: 0, x1: pw, y1: ph }, now = performance.now(), p = this.#palette, r = this.#rest;
+    // A box under the hand of a drag is never opened; a pointer that strays starts its rest again.
+    if (!r || Math.hypot(x - this.view.xOf(r.t, pw), y - this.view.yOf(r.price, ph)) > REST_PX || this.#drag || this.#zoomDrag || this.#bandSel.dragging) {
+      const rest = this.#rest = { t: at, price, x, y, since: now };
+      window.setTimeout(() => { if (this.#rest === rest) this.invalidateHover(); }, REST_MS + 10);
+    }
+    const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches, rest = now - this.#rest!.since - REST_MS;
+    const card = rest >= 0 && state.layer === 'liquidity' ? this.#restCard(state, at, price, pw, ph) : null, share = still ? 1 : Math.min(1, rest / OPEN_MS);
+    const small = measureInfoBox(ctx, lines), wide = card ? Math.max(small.w, small.w + (CARD_W - small.w) * Math.min(1, share / 0.2)) : 0;
+    const box = paintInfoBox(ctx, lines, x, touch ? y - 24 : y, bounds, p, { placement: touch ? 'up' : 'center', minW: wide });
+    if (!box || !card) return;
+    const h = cardHeight(card), w = Math.max(small.w, CARD_W), bx = box.x, below = box.y + box.h - 1 + h <= ph;
+    if (h > 20 && (below || box.y + 1 - h >= 0)) paintRestCard(ctx, card, { x: bx, y: below ? box.y + box.h - 1 : box.y + 1 - h, w: box.w < w ? box.w : w, h }, below ? 'top' : 'foot', share, p);
+    if (share < 1) requestAnimationFrame(() => this.invalidateHover());
+  }
+  #restCard(state: AppState, at: number, price: number, pw: number, ph: number): RestCard | null {
+    const g = this.#grid, cell = this.valueAt(at, price), side = bookSide(cell);
+    if (!g || !cell) return null;
+    const b = g.bounds, y = Math.floor((price - b.p0) / (b.p1 - b.p0) * g.h), v = this.view;
+    const history = rowHistory(g, y, Math.max(v.t0, b.t0), Math.min(v.t1, b.t1, pageNow()), CARD_W - 16, g.coins ? cell.price : 1), held = history && mostOf(history) ? history : null;
+    const venues = side && this.#sources && this.#sources.text ? venueShares(this.#sources.items, side) : [];
+    // The levels within a few pixels of the pointer, each kind and group drawn now once.
+    const half = 5 * (v.p1 - v.p0) / ph, mark = this.#liqPrice(state), way = price >= mark ? 'up' : 'down', seen = new Set<string>(), levels: RestCard['levels'] = [];
+    const columns = mark > 0 ? this.bandRegions().filter(r => !r.solo && !seen.has(r.key) && seen.add(r.key)) : [];
+    for (const r of columns) {
+      const s = r.read(price - half, price + half), value = s ? between(s.said, way, price - half, price + half) : 0;
+      if (!(value > 0) || !r.column.kind) continue;
+      const buy = walkSide(r.column.kind, way) === 'buy', all = columns.map(c => c.column);
+      levels.push({ name: columnName(r.column, all), value, color: buy ? this.#palette.candleUp : this.#palette.candleDown });
+    }
+    return held || venues.length || levels.length ? { price: cell.price, side: side ?? 'bid', at, history: held, venues, levels } : null;
   }
 
   /**
@@ -5894,7 +6008,11 @@ export class HeatPane {
       // press, a drag meant to bring older candles into view put the anchor where it began, on today's (a user, 2026-11-10).
       const onPlot = x >= 0 && x <= this.plotW && y <= this.plotH;
       if (e.button === 0 && (this.#bands.onHeader(x, y) || this.#onHiddenTag(x, y))) { this.onTopProfile(); return; }
+      // The levels' stripes with the Select tool or Ctrl, as anything on the plot; their column and the book's beside the map with a plain drag,
+      // as the columns by price there.
+      if (e.button === 0 && y >= 0 && y <= this.plotH && (x > this.plotW ? y >= (this.#bandSel.at(x)?.top ?? 0) : onPlot && this.range !== null && selects(this.range.armed, e)) && this.#bandSel.down(x, y)) { el.setPointerCapture(e.pointerId); return; }
       if (this.range && selects(this.range.armed, e) && onPlot) {
+        this.#bandSel.end();
         this.#selecting = { x, y }; this.range.begin(this.#rangePoint(x, y)); el.setPointerCapture(e.pointerId); return;
       }
       const column = this.#columnAt(x);
@@ -5906,7 +6024,7 @@ export class HeatPane {
       // Nor on the column's heading, whose band veils the rows under it: a click on the column's name would have selected a row nobody sees.
       const head = column ? this.#columnHeads.get(`${column.side}|${column.i}`) ?? 0 : 0;
       if (this.range && e.button === 0 && column && y >= head && y <= this.plotH && cw.to > cw.from && !(column.metric === 'volume' && this.#loadedBlocksRange(this.store.state))) {
-        this.#columnSelect = { y, side: column.side, i: column.i };
+        this.#bandSel.end(); this.#columnSelect = { y, side: column.side, i: column.i };
         const { from, to } = this.#columnWindow(), band = this.#columnBand(y, y);
         this.range.begin({ t: from, p: band.p0 }); this.range.move({ t: to, p: band.p1 }, { t: from, p: band.p0 });
         el.setPointerCapture(e.pointerId); return;
@@ -5933,6 +6051,7 @@ export class HeatPane {
       // where it shows (Sol, review 2026-11-11: the line drawn was the keys' while a click placed at the mouse).
       if (this.store.state.anchorPreview !== null && (this.store.state.vwapAnchoring || this.store.state.profileAnchoring) && (e.movementX || e.movementY)) this.store.set({ anchorPreview: null });
       if (this.#scaleDrag) { this.#dragScale(y); return; }
+      if (this.#bandSel.dragging) { this.#bandSel.move(x, y); this.#profileHover = null; if (this.store.state.hover) this.store.set({ hover: null }); return; }
       if (this.draw?.dragging) { this.draw.move({ x, y }, e.altKey, false); const axis = this.draw.dragAxis; el.style.cursor = axis === 'p' ? 'ns-resize' : axis === 't' ? 'ew-resize' : 'grabbing'; return; }
       const press = this.#press;
       if (press && !press.moved && Math.hypot(x - press.x, y - press.y) >= DRAG_MIN_PX) press.moved = true;
@@ -5954,7 +6073,7 @@ export class HeatPane {
       const drawHover = onPlot && !this.draw?.placing ? this.draw?.hover ?? null : null;
       el.style.cursor = this.#onScale(x, y) ? 'ns-resize' : this.#bands.onHeader(x, y) || this.#onHiddenTag(x, y) ? 'pointer'
         : drawHover ? (!this.draw!.canDrag(drawHover.id) ? 'pointer' : drawHover.part === 'handle' ? (drawHover.axis === 'p' ? 'ns-resize' : drawHover.axis === 't' ? 'ew-resize' : 'grab') : drawHover.id === this.draw!.selected && drawHover.part === 'stroke' ? 'move' : 'pointer')
-        : overColumn || ((this.range?.armed || this.store.state.vwapAnchoring || this.store.state.profileAnchoring || this.draw?.placing) && onPlot) ? 'crosshair' : '';
+        : overColumn || (x > this.plotW && y >= (this.#bandSel.at(x)?.top ?? Infinity) && y <= this.plotH) || ((this.range?.armed || this.store.state.vwapAnchoring || this.store.state.profileAnchoring || this.draw?.placing) && onPlot) ? 'crosshair' : '';
       if (this.#zoomDrag) {
         // Drag right zooms the time axis in, drag up zooms the price axis in (left/down zoom out).
         const z = this.#zoomDrag;
@@ -5975,6 +6094,7 @@ export class HeatPane {
     });
     el.addEventListener('pointerup', e => {
       if (e.pointerType === 'touch') return;
+      if (this.#bandSel.dragging) { this.#bandSel.up(); if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId); return; }
       if (this.draw?.dragging) { this.draw.up(); if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId); el.style.cursor = ''; return; }
       const column = this.#columnSelect;
       if (column && this.range) {
@@ -6027,7 +6147,7 @@ export class HeatPane {
     });
     el.addEventListener('pointercancel', e => {
       if (e.pointerType === 'touch') return;
-      this.#press = null; this.draw?.cancelPointer();
+      this.#press = null; this.draw?.cancelPointer(); if (this.#bandSel.dragging) this.#bandSel.cancel();
       // A drag the browser took away ends here, so the map is not left waiting on a hand that has gone.
       if (this.#drag || this.#zoomDrag || this.#scaleDrag) { this.#drag = null; this.#zoomDrag = null; this.#scaleDrag = null; this.invalidate(); }
     });

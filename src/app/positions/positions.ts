@@ -3,8 +3,10 @@
  * on the map and the block lit in the pane. Made only under the tiers (main.ts), so a page without them builds, asks and draws nothing of it.
  */
 import { price as priceText } from '../format.ts';
+import { t } from '../i18n.ts';
 import { paletteOf, type Palette } from '../theme.ts';
 import type { Bounds } from '../view.ts';
+import type { Box } from '../placement.ts';
 import { blockBars, dotsFrom, unlabelledShare, type BlockBar } from './model.ts';
 import { PositionsLayer, type LitPick, type LitSpan } from './layer.ts';
 import { PositionsPrefs } from './settings.ts';
@@ -12,6 +14,9 @@ import { PositionsSource } from './source.ts';
 import { positionsAbsent, positionsStand, positionsSwitch, type PositionsAbsent, type PositionsSwitch } from './switch.ts';
 import type { PositionsDots } from './format.ts';
 import { positionsLegend, type LegendBlock } from './legend.ts';
+import { paintGroupStrip, type GroupStrip } from './group-strip.ts';
+import { DotRun, RUN_MS, RUN_WAIT_MS, dotAt, dotLines, paintDotRun, runAt, type DotHit } from './hover.ts';
+import type { InfoLine } from '../infobox.ts';
 
 export interface PositionsEnv {
   /** Whether the tiers are in force (`plusTiers`), whether a levels service is there to read from, whether the page is laid out as a phone's. */
@@ -22,22 +27,24 @@ export interface PositionsEnv {
 
 /** The longs' and the shorts' average entry over a stretch (null: that side has none). */
 export interface RangeAverages { t0: number; t1: number; long: number | null; short: number | null }
-/** The averages as dashed lines across the stretch, the longs' price at its left end and the shorts' at its right, so the two never meet. */
+/** The averages as dashed lines across the stretch, the longs' named at its left end and the shorts' at its right (their prices alone where it is narrow), so the two never meet. */
 function paintAverages(ctx: CanvasRenderingContext2D, a: RangeAverages, v: Bounds, pw: number, ph: number, p: Palette): void {
   const x = (t: number): number => (t - v.t0) / (v.t1 - v.t0) * pw, x0 = Math.max(0, x(a.t0)), x1 = Math.min(pw, x(a.t1));
   if (!(x1 - x0 > 8)) return;
   ctx.save();
   ctx.beginPath(); ctx.rect(x0, 0, x1 - x0, ph); ctx.clip();
   ctx.font = '600 10.5px ui-sans-serif, system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.lineWidth = 1.5;
+  const words = (long: boolean, at: number): string => { const price = priceText(Math.round(at), 1); return long ? t('Longs\' average entry {price}', { price }) : t('Shorts\' average entry {price}', { price }); };
+  const named = [a.long === null ? '' : words(true, a.long), a.short === null ? '' : words(false, a.short)].reduce((sum, s) => sum + (s ? ctx.measureText(s).width : 0), 60) <= x1 - x0;
   for (const long of [true, false]) {
     const at = long ? a.long : a.short;
     if (at === null) continue;
     const y = Math.round((v.p1 - at) / (v.p1 - v.p0) * ph) + 0.5;
     if (y < 0 || y > ph) continue;
-    const text = priceText(Math.round(at), 1), w = ctx.measureText(text).width, left = long ? x0 + 4 : x1 - w - 12;
+    const text = named ? words(long, at) : priceText(Math.round(at), 1), w = ctx.measureText(text).width, left = long ? x0 + 4 : x1 - w - 12;
     ctx.strokeStyle = ctx.fillStyle = long ? p.bid : p.ask;
     ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); ctx.setLineDash([]);
-    if (x1 - x0 < 2 * w + 40) continue;
+    if (!named && x1 - x0 < 2 * w + 40) continue;
     ctx.fillStyle = p.panel; ctx.fillRect(left, y - 8, w + 8, 16); ctx.lineWidth = 1; ctx.strokeRect(Math.round(left) + 0.5, Math.round(y - 8) + 0.5, Math.round(w + 8) - 1, 15); ctx.lineWidth = 1.5;
     ctx.fillStyle = p.text; ctx.textAlign = 'left'; ctx.fillText(text, left + 4, y);
   }
@@ -54,8 +61,14 @@ export class Positions {
   #active: LitSpan | null = null;
   /** What the Range panel lights (range-card.ts): over what the pane does, which sets its own at every drawing. */
   #pick: LitPick | null = null;
-  /** The averages the Range panel draws across its selection (a pane's drag). */
+  /** The averages the Range panel draws across its selection. */
   #averages: RangeAverages | null = null;
+  #strip: GroupStrip | null = null;
+  /** Where the map draws a stretch's strip, in window pixels, or null where it does not show (main.ts): the Groups pop-up opens beside it. */
+  stripBox: ((from: number, to: number) => Box | null) | null = null;
+  readonly #run = new DotRun();
+  /** The price at a day's snapshot (main.ts: the Range panel's reader), null while it is being read: the dots' box says what a position had made by it. */
+  priceAt: (at: number) => number | null = () => null;
   readonly #listeners = new Set<() => void>();
   #sizes = new WeakMap<PositionsDots, { minUsd: number; dots: PositionsDots }>();
   #barsKey = '';
@@ -90,6 +103,12 @@ export class Positions {
     const was = this.#pick;
     if (next === was || (next && was && next.key === was.key && next.back === was.back)) return;
     this.#pick = next;
+    this.#told();
+  }
+  /** The group the Groups pop-up has chosen, along the map's foot; null: none. */
+  setStrip(next: GroupStrip | null): void {
+    if (next?.key === this.#strip?.key) return;
+    this.#strip = next;
     this.#told();
   }
   setAverages(next: RangeAverages | null): void {
@@ -152,8 +171,27 @@ export class Positions {
     if (!sets.length) return;
     this.layer.paint(ctx, { view, pw, ph, palette: this.#palette, dpr, sets, group: this.prefs.value.group, version: `${this.source.version}|${this.prefs.value.minUsd}`, active: this.#pick ? null : this.#active });
   }
+  /** The dot drawn under (`x`, `y`) of the plot, or null. */
+  dotAt(x: number, y: number, view: Bounds, pw: number, ph: number, touch: boolean): DotHit | null {
+    return this.drawn ? dotAt(this.sets(), { t0: view.t0, t1: view.t1, p0: view.p0, p1: view.p1, pw, ph }, this.prefs.value.group, x, y, touch ? 8 : 1) : null;
+  }
+  /**
+   * The map's pointer hook (HeatPane `positionsHover`): the dot under (`x`, `y`) as its box and its line, drawn on the pointer's layer; null where
+   * there is none. `moving`: the line is still running, so the layer is to be drawn again.
+   */
+  hover(x: number, y: number, view: Bounds, pw: number, ph: number, touch: boolean): { lines: InfoLine[]; edge: string; y: number; r: number; over: boolean; moving: boolean; paint(ctx: CanvasRenderingContext2D): void } | null {
+    const hit = this.dotAt(x, y, view, pw, ph, touch);
+    if (!hit) { this.#run.off(); return null; }
+    const p = this.#palette, at = this.priceAt(hit.dots.anchor.asOf), still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const ms = this.#run.on(hit, performance.now()), end = { x: (hit.dots.anchor.asOf - view.t0) / (view.t1 - view.t0) * pw, y: at === null ? null : (view.p1 - at) / (view.p1 - view.p0) * ph };
+    return {
+      lines: dotLines(hit, at), edge: hit.dots.side[hit.i]! > 0 ? p.bid : p.ask, y: hit.y, r: hit.r, over: end.y === null || end.y >= hit.y, moving: !still && ms < RUN_WAIT_MS + RUN_MS,
+      paint: ctx => { paintDotRun(ctx, hit, end, runAt(ms, still), pw, ph, p); },
+    };
+  }
   /** The map's other hook (HeatPane `positionsOver`): what the Range panel lights and the averages it draws, over everything else on the plot. */
-  paintOver(ctx: CanvasRenderingContext2D, view: Bounds, pw: number, ph: number, dpr: number): void {
+  paintOver(ctx: CanvasRenderingContext2D, view: Bounds, pw: number, ph: number, dpr: number, foot = ph): void {
+    if (this.#strip) paintGroupStrip(ctx, this.#strip, view, pw, foot, this.#palette);
     if (!this.drawn || (!this.#pick && !this.#averages)) return;
     const sets = this.sets();
     if (!sets.length) return;
