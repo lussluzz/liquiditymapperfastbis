@@ -55,6 +55,8 @@ import { DEPTH_PANES_MAX, canAddDepth, closeDepth, columnPanes, copyNumber, dept
 import { copyDepthSetup, depthSetupOf } from './depth-setup.ts';
 import { coinHas, dataBase, mayDownload } from './data/access.ts';
 import { ChartHistory } from './archive/chart-history.ts';
+import { HEAL_URL, HealMember, isLoopbackOrigin } from './archive/heal-member.ts';
+import { TileGapHealer } from './archive/tile-healer.ts';
 import { historyUrl } from './history-url.ts';
 import type { SetId } from './data/csv.ts';
 import { liveDepthView, liveSplit, plusOn, setPhoneDrawn, setWarmViews, viewKey } from './liq-view.ts';
@@ -96,7 +98,7 @@ import './mobile.css';
 import './chrome.css';
 import { t } from './i18n.ts';
 import { entOf, plus, plusEnt } from './plus/pass.ts';
-import { setPlusDoors } from './plus/panel.ts';
+import { setPlusDoors, setPlusHeal } from './plus/panel.ts';
 import { PLUS_ENT, PLUS_LEVELS_FROM, plusTiers } from './plus/config.ts';
 import { Positions } from './positions/positions.ts';
 import { PositionsPrefs } from './positions/settings.ts';
@@ -105,7 +107,7 @@ import { stripBoxOf } from './positions/group-strip.ts';
 import { createPositionsToggle } from './positions/toggle.ts';
 import { positionsStatus } from './positions/words.ts';
 import { PositionsPane } from './panes/positions-pane.ts';
-import { LiveFlows } from './live-flows.ts';
+import { LIVE_FLOW_DAYS_KEPT, LIVE_FLOW_PHONE_DAYS, LiveFlows } from './live-flows.ts';
 import { PositionsRange } from './positions/range-card.ts';
 import { selectionPriceMove } from './positions/range.ts';
 import { DayPrices } from './positions/day-price.ts';
@@ -206,6 +208,8 @@ async function main(): Promise<void> {
   const kernels = await loadKernels();
   keepCoinRecordings();
   const source = await chooseSource(params, choice, store.state.phoneHistory);
+  // Local server heatmap gap-healing: fills unrecorded BTC downtime windows from the archive's depth + LT tiles (fill-only, lazy).
+  const tileHealer = source.kind === 'server' && choice.coin.coin === 'BTC' && historyUrl('BTC') ? new TileGapHealer(source, { base: historyUrl('BTC') }) : null;
   const hub = new Hub(store, source, { paced: true });
   // A membership's older history: the source answers from weeks back (archive/chart-history.ts).
   const older = hub.older = plusTiers() && choice.coin.coin === 'BTC' && dataBase('BTC') ? new ChartHistory(source, { base: dataBase('BTC'), pass: () => plusEnt() >= PLUS_ENT ? plus().pass() : null, gone: () => plusEnt() < PLUS_ENT && plus().state !== 'checking', phone: memoryClass(isHandheldPhone(), isTablet()) !== 'desktop' }) : null;
@@ -236,6 +240,23 @@ async function main(): Promise<void> {
   const connectAi = new ConnectAiButton(() => served.now(), () => { void runLocal.open(); }, aiMember);
   // A person's AI may use their membership on their own copy (ai-connect/member.ts), if they said so.
   if (plusTiers()) void served.now().then(s => { if (s.local && s.mcp !== null) aiMember.start(plus()); });
+  // Local server SQLite self-healing (Plus, BTC on verified loopback ONLY, independent of AiMember and HLM_MCP).
+  const onLoopback = isLoopbackOrigin();
+  const healMember = plusTiers() && onLoopback && source.kind === 'server' && choice.coin.coin === 'BTC' ? new HealMember(plus()) : null;
+  setPlusHeal(() => healMember);
+  if (healMember) {
+    void served.now().then(s => { if (s.local && onLoopback) healMember.start(plus()); });
+  } else if (plusTiers() && onLoopback && source.kind === 'server') {
+    // Even on non-BTC tabs of the local loopback server, logging out revokes any active BTC heal grant immediately.
+    void served.now().then(s => {
+      if (!s.local) return;
+      plus().subscribe(() => {
+        if (plus().state === 'none' || plus().state === 'ended') {
+          void fetch(HEAL_URL, { method: 'DELETE', redirect: 'error', cache: 'no-store' }).catch(() => undefined);
+        }
+      });
+    });
+  }
   new StatusLeads(statusbar, [runLocal.root, connectAi.root]);
   toolbar.hostStatusControls(statusbar.controls, statusbar.notices, [runLocal.root, connectAi.root]);
   toolbar.setCollapsed(store.state.barCollapsed);
@@ -269,8 +290,12 @@ async function main(): Promise<void> {
     toolbar.positionsOffered = () => positions.offered;
     heat.positionsLayer = (ctx, pw, ph) => { positions.paintOnMap(ctx, heat.view, pw, ph, pixelRatio()); };
     heat.positionsOver = (ctx, pw, ph) => { positions.paintOver(ctx, heat.view, pw, ph, pixelRatio(), heat.volumeTop ?? ph); };
+    // The circles a lane of Market orders lights, and the bar read there (positions/group-circles.ts): never a trade bubble.
+    heat.circlesLit = () => positions.circlesLit;
+    positions.circles.onBar = () => { heat.invalidateHover(); };
     positions.stripBox = (from, to) => { const plot = heat.plotRect(); return plot && stripBoxOf({ from, to }, heat.view, plot, heat.volumeTop ?? plot.h); };
     heat.positionsLegend = (ctx, room) => positions.legend(ctx, room);
+    heat.positionsDrawn = () => positions.drawn;
     heat.positionsDot = (x, y, pw, ph, touch) => positions.dotAt(x, y, heat.view, pw, ph, touch)?.r ?? null;
     heat.positionsHover = (x, y, pw, ph, touch) => positions.hover(x, y, heat.view, pw, ph, touch);
   }
@@ -285,6 +310,13 @@ async function main(): Promise<void> {
   const bars = new BarStatsPane(chart, store, heat.view, heat, hub, liqDays);
   // Flow history: liquidations, open interest's change and market orders by size per candle, the unusual ones standing out (Karl, 2026-11-20).
   const sizes = new SizeHistoryPane(chart, store, heat.view, heat, hub, liqDays);
+  // The bar read there lights its own orders among the Trades bubbles, or its liquidations (size-history/chart-link.ts): the pane of everyone's
+  // trades, as Market orders, the groups' on Hyperliquid, lights their positions' circles. A bar clicked in one lets go of the other's.
+  heat.flowPick = () => sizes.pick;
+  heat.paneBar = () => { const bar = sizes.pick, other = positions?.circles.bar ?? null; return bar && (bar.kind !== 'empty' || !other) ? bar : other; };
+  heat.onFlowLit = (pick, lit) => { sizes.said(pick, lit); };
+  sizes.onPick = () => { heat.invalidateHover(); };
+  sizes.onHold = () => { positionsPane?.letGo(); };
   const depth = new DepthPane(chart, store, heat.view, hub);
   // The Depth panes beyond the first (depth-copies.ts), by number, and the record each was last drawn from (a record is replaced when it changes).
   const depthCopies = new Map<number, DepthPane>(), copyRecords = new Map<number, DepthCopy>();
@@ -328,9 +360,18 @@ async function main(): Promise<void> {
   // The phone's Liq tab: the liquidation ladder, next to the Book (panes/liq-pane.ts).
   const liq = new LiqPane(main, store, hub);
   if (older) {
-    older.onChange = () => { hub.olderChanged(); heat.olderChanged(); cvd.olderChanged(); liqDays.forget(); script.olderChanged(); bars.invalidate(); sizes.invalidate(); };
+    older.onChange = revoked => { hub.olderChanged(revoked === true); heat.olderChanged(); cvd.olderChanged(); liqDays.forget(); script.olderChanged(); bars.invalidate(); sizes.invalidate(); };
+    older.onFlowChange = () => { hub.flowChanged(); };
     plus().subscribe(() => older.memberChanged());
   }
+  hub.onHealed = (from, to, ids) => {
+    older?.invalidateRange(from, to, ids);
+    tileHealer?.invalidateRange(from, to, ids);
+    liqDays.invalidateRange(from, to);
+    cvd.trades.invalidateRange(from, to);
+    heat.olderChanged(); cvd.olderChanged(); bars.invalidate(); sizes.invalidate(); lt.invalidate();
+    for (const d of depthAll()) d.refresh();
+  };
   // Plus coming or going changes what the levels show (the free view without it, `liq-view.ts`): the map, the Liq tab and the Depth pane draw again.
   plus().subscribe(() => { heat.invalidate(); liq.invalidate(); for (const d of depthAll()) d.refresh(); });
   // Every pane drawn in the page's palette: a theme picked, or previewed by hover, repaints them all (one list, so none is left in the old one).
@@ -379,6 +420,7 @@ async function main(): Promise<void> {
   if (positions) {
     const pane = positionsPane = new PositionsPane(chart, store, heat.view, heat, positions, groupFlows, liveFlows);
     pane.root.hidden = true;
+    pane.onHold = () => { sizes.letGo(); };
     const closeOthers = arrange.onClose;
     arrange.onClose = id => { if (id === 'positions') positions.prefs.set({ on: false }); else closeOthers(id); };
     positions.source.listen(() => { heat.invalidate(); pane.invalidate(); });
@@ -535,7 +577,7 @@ async function main(): Promise<void> {
   const lsSummary = new LsRangeSummary();
   range.useProvider({
     pane: 'ls', title: () => t('Long/Short'), shown: () => store.state.show.ls, barMs: () => TIMEFRAMES[store.state.timeframe] ?? 3_600_000,
-    lines: (sel, shown) => { const off = !store.state.lsExchanges, ids = off ? [] : lsIds(store.state, hub); return lsSummary.lines(sel, ls.rangeHeld, shown, lsHeldKey(store.state, ids), pageNow(), store.state.timeZone, !ids.length, off); },
+    lines: (sel, shown) => { const off = !store.state.lsExchanges, ids = off ? [] : lsIds(store.state, hub); return lsSummary.lines(sel, ls.rangeHeld, shown, lsHeldKey(store.state, ids), pageNow(), store.state.timeZone, !ids.length, off, ls.netDrawn); },
   });
   // A drag in the Funding pane sums up the venue it shows over the stretch (range/funding-lines.ts): settled funding by the time each
   // settlement paid for, the funding accruing now apart, the premium's closed readings and on Hyperliquid who opened.
@@ -709,7 +751,10 @@ async function main(): Promise<void> {
   // A phone's Tape tab is the Tape; its Flow tab is By venue or By size, as its two keys choose (`phoneFlow`; Karl, 2026-11-29).
   cvd.phoneView = () => isPhone() ? (dock.tab === 'candle' ? 'trades' : store.state.phoneFlow) : null;
   // The stylesheet shows the Tape tab's list or chart by `main[data-tape]`; the top bar's switch shows on that tab alone.
-  const syncTapeTab = (): void => { main.dataset.tape = store.state.phoneTape; toolbar.setTapeView(isPhone() && dock.tab === 'candle' ? store.state.phoneTape : null); };
+  // The toolbar is told the tab too: a phone's Settings sheet holds what applies to the tab on screen (sheet-plan.ts), and opens its pane's own.
+  const syncTapeTab = (): void => { main.dataset.tape = store.state.phoneTape; toolbar.setTapeView(isPhone() && dock.tab === 'candle' ? store.state.phoneTape : null); toolbar.setTab(dock.tab); };
+  toolbar.ownSettings = tab => tab === 'book' ? () => ladder.openSettings() : tab === 'flow' || (tab === 'candle' && store.state.phoneTape === 'list') ? () => cvd.openSettings() : null;
+  toolbar.showMap = () => dock.select('map');
   dock.onChange = () => { candle.setShown(candleShown()); showLiq(); coverPanes(); cvd.viewChanged(); hub.setTape(tapeWanted()); syncTapeTab(); };
   syncTapeTab();
   hub.setTape(tapeWanted());
@@ -1067,8 +1112,9 @@ async function main(): Promise<void> {
     if (changed.has('marketId')) candle.marketChanged();
     if (['levels', 'mark', 'disabledVenues', 'scope', 'markets', 'footprint', 'customMarkets', 'replay', 'bookGone', 'show'].some(k => changed.has(k as never))) candle.invalidate();
     // The exchanges' lines switched off or on: a round under way, its follow-ups and the warming are dropped, and nothing is read while off.
-    if (changed.has('lsMetric') || changed.has('lsExchanges')) ls.settingsChanged();
-    if (changed.has('lsHl') || changed.has('lsHlUnit')) ls.hlChanged();
+    // Net exposure by PnL draws no exchange's line: switching to it or back drops a round the same way.
+    if (changed.has('lsMetric') || changed.has('lsExchanges') || changed.has('lsView')) ls.settingsChanged();
+    if (changed.has('lsHl') || changed.has('lsHlUnit') || changed.has('lsNetGroups')) ls.hlChanged();
     // The panes follow the room the bar leaves or takes by themselves (each watches its own size).
     if (changed.has('barCollapsed')) toolbar.setCollapsed(state.barCollapsed);
     if (['show', 'timeframe', 'marketId', 'disabledVenues', 'scope', 'markets', 'oiMarkets', 'customMarkets', 'oiInstrument', 'oiParts', 'seriesInstrument', 'range'].some(k => changed.has(k as never))) ls.invalidate();

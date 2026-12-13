@@ -10,15 +10,15 @@ import { dropAbsent } from './membership.ts';
 import { RecordedColumns, type ColumnStore as Store } from './column-store.ts';
 import { gridInCoins } from '../heatmap/coins.ts';
 import { nextBaseline, type Baseline } from '../heatmap/window.ts';
-import { GAP_COLUMNS, GAP_MAX_ROWS, SCORE_SENTINEL, apartScores, decombColumn, gapGeometry, hasCombBins, mergeScores, pickGapColumns, sumPairs, wallsScores, type HeatScale, type WallsGap } from '../heatmap/scales.ts';
+import { GAP_COLUMNS, GAP_MAX_ROWS, SCORE_SENTINEL, apartScores, decombColumn, gapGeometry, hasCombBins, mergeScores, pickGapColumns, sumPairs, wallsBox, wallsScores, type HeatScale, type WallsGap } from '../heatmap/scales.ts';
 
 export type WorkerIn =
   /** These instruments' columns at this step, each replacing what was held for it (the other instruments, and the other steps, are kept). */
   | { type: 'columns'; stepMs: number; instruments: ColumnSet[] }
   /** The columns from `from` on (the start of a window) as the source has them now, replacing those held from there; at the step they were asked at. */
   | { type: 'columnsTail'; stepMs: number; from: number; instruments: ColumnSet[] }
-  /** Windows of [from, to) as the source has them now (the long history's tiles came): spliced into what is held, the rest kept. */
-  | { type: 'columnsRange'; stepMs: number; from: number; to: number; instruments: ColumnSet[] }
+  /** Windows of [from, to) as the source has them now (the long history's tiles came): spliced into what is held, the rest kept (`fillOnly`: insert only absent timestamps). */
+  | { type: 'columnsRange'; stepMs: number; from: number; to: number; instruments: ColumnSet[]; fillOnly?: boolean }
   /** Read the columns held at this step from now on (the data of a step is posted before it is used). */
   | { type: 'columnsUse'; stepMs: number }
   /** Forget these instruments' columns at this step, or all of its (`ids` null). */
@@ -318,9 +318,7 @@ function rasterScaled(message: Extract<WorkerIn, { type: 'raster' }>, scale: 'ap
   const auto = message.auto !== false, force = message.force === true, spanP = message.spanP ?? (message.p1 - message.p0);
   const lit = message.lit ?? 0.01;
   const pxMs = message.w > 0 ? (message.t1 - message.t0) / message.w : 0, rowP = message.h > 0 ? (message.p1 - message.p0) / message.h : 0;
-  const sv = message.view, box = sv && pxMs > 0 && rowP > 0 && sv.t1 > sv.t0 && sv.p1 > sv.p0
-    ? { x0: Math.floor((sv.t0 - message.t0) / pxMs), x1: Math.ceil((sv.t1 - message.t0) / pxMs), y0: Math.floor((sv.p0 - message.p0) / rowP), y1: Math.ceil((sv.p1 - message.p0) / rowP) }
-    : null;
+  const box = wallsBox(message.view, message);
 
   for (const group of groupList) {
     const gGrid = runGroup(group, message.t0, message.t1, message.p0, message.p1, message.w, message.h, false)!;
@@ -340,7 +338,7 @@ function rasterScaled(message: Extract<WorkerIn, { type: 'raster' }>, scale: 'ap
     } else {
       let gap: WallsGap | null = null;
       if (geom && mids && stripDraws.size > 0) {
-        const sv: number[] = [], sd: number[] = [];
+        const sv: number[] = [], sd: number[] = [], sx: number[] = [], sy: number[] = [];
         let hs = 2463534242;
         for (const [x, draws] of stripDraws) {
           const mid = mids[x]!;
@@ -368,12 +366,12 @@ function rasterScaled(message: Extract<WorkerIn, { type: 'raster' }>, scale: 'ap
               price = message.p1 + (ri + 0.5) * rowP;
             }
             if (!(val > 0)) continue;
-            sv.push(val); sd.push(Math.abs(price - mid) / mid);
+            sv.push(val); sd.push(Math.abs(price - mid) / mid); sx.push(x); sy.push(r < hLo ? r - hLo : message.h + r - hLo);
           }
         }
-        gap = { sv, sd, n: geom.n };
+        gap = { sv, sd, sx, sy, n: geom.n };
       }
-      const res = wallsScores(v, message.w, message.h, { p0: message.p0, p1: message.p1 }, mids!, lit, gap, box);
+      const res = wallsScores(v, message.w, message.h, { p0: message.p0, p1: message.p1 }, mids!, lit, gap, box, sigma);
       gScore = res.s;
       if (res.info) groups.push({ kind: group.kind, lo: res.info.m, hi: res.info.Hfar });
     }
@@ -461,7 +459,18 @@ scope.onmessage = event => {
       recorded.tail(message.stepMs, message.from, message.instruments);
       for (const set of message.instruments) if (set.step > 0) steps.set(set.id, set.step);
     } else if (message.type === 'columnsRange') {
-      recorded.range(message.stepMs, message.from, message.to, message.instruments);
+      const fillOnly = message.fillOnly === true;
+      const heldIds = new Set(recorded.ids(message.stepMs));
+      const sets = fillOnly
+        ? message.instruments.filter(set => {
+            if (heldIds.has(set.id)) return true;
+            // Never allow an archive-only fill to install a conflicting price grid next to an already-live book grid.
+            const liveStep = steps.get(set.id);
+            return !liveStep || !(set.step > 0) || liveStep === set.step;
+          })
+        : message.instruments;
+      recorded.range(message.stepMs, message.from, message.to, sets, fillOnly);
+      for (const set of sets) if (set.step > 0 && !steps.has(set.id)) steps.set(set.id, set.step);
     } else if (message.type === 'columnsUse') recorded.use(message.stepMs);
     else if (message.type === 'columnsDrop') recorded.drop(message.stepMs, message.ids);
     else if (message.type === 'live') {
