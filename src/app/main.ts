@@ -33,6 +33,7 @@ import { lazy, preload } from './lazy.ts';
 import { watchBuild } from './update-check.ts';
 import { ScreenWake } from './wake.ts';
 import { HeatPane, TIME_H, gutter, gutterAt, leftGutter } from './panes/heat-pane.ts';
+import { positionSpot } from './panes/go-to.ts';
 import { LadderPane } from './panes/ladder-pane.ts';
 import { CvdPane } from './panes/cvd-pane.ts';
 import { TNS_LOOKBACK_MS } from './tns/model.ts';
@@ -71,6 +72,7 @@ import { TabTitle } from './tab-title.ts';
 import { ScriptPane } from './panes/script-pane.ts';
 import { CandlePane } from './panes/candle-pane.ts';
 import { foldPatch, matchShortcut, scopePatch, showPatch, timeframePatch, togglePatch } from './shortcuts.ts';
+import { paneControlId, tfControlId } from './bar/catalog.ts';
 import { KEYS_KEY, keyCaps, keysFromStorage, shortcuts } from './keys.ts';
 import { SEEN_KEY } from './news/news.ts';
 import { newsSeen } from './news/seen.ts';
@@ -353,7 +355,7 @@ async function main(): Promise<void> {
         // BTC's alone: the card is BTC's, and it closes when the chart leaves BTC (below).
         minutes: (from, to, loaded) => { if (currentCoin().coin !== 'BTC') return false; const target = priceTarget(currentCoin(), store.state.marketId, 'perp'); return target ? hub.spanRead({ ...target, own: target.id === store.state.marketId }, 60_000, from, to, loaded) : false; },
         rings: r => { positions.setTraderRings(r); heat.invalidate(); },
-        show: life => { heat.goTo(life.t); },
+        show: life => { const spot = positionSpot(life); heat.goTo(spot.t, spot.price); },
         only: { get: () => { try { return localStorage.getItem(onlyKey) === '1'; } catch { return false; } }, set: on => { try { localStorage.setItem(onlyKey, on ? '1' : '0'); } catch { /* not kept */ } } },
       }, key => lives.life(key.day, key.id));
       traderCard = card;
@@ -424,7 +426,7 @@ async function main(): Promise<void> {
   script.panelAnchor = () => toolbar.scriptsAnchor;
   // Tools an agent in the browser may call (agent/): read the chart and the scripts, try one, show one as a draft. Only a browser with page
   // tools loads them; nothing they do saves a script.
-  if ('modelContext' in document) void lazy(() => import('./agent/register.ts')).then(m => { m?.registerAgentTools(store, script); });
+  if ('modelContext' in document) void lazy(() => import('./agent/register.ts')).then(m => { m?.registerAgentTools(store, script, toolbar); });
   /** Whether the Scripts pane has rows to show: Scripts is on and a script that is on draws in a row (one on the map needs no pane). */
   const scriptRows = (s: typeof store.state): boolean => s.show.script && script.hasRows;
   const ladder = new LadderPane(side, store, kernels, hub);
@@ -1040,32 +1042,37 @@ async function main(): Promise<void> {
   window.addEventListener('keydown', e => {
     // The drawing tools' keys first (Esc, Delete, Undo and Redo), when no field or window has them.
     const inPanel = document.activeElement instanceof HTMLElement && document.activeElement.closest('.panel') !== null;
-    if (draw.key(e, document.querySelector('dialog[open]') !== null || openedSheet() !== null || inPanel)) { e.preventDefault(); return; }
-    const hit = matchShortcut(e, document.querySelector('dialog[open]') !== null, shortcuts());
+    if (draw.key(e, document.querySelector('dialog[open]') !== null || openedSheet() !== null || inPanel || toolbar.isCustomizingBar)) { e.preventDefault(); return; }
+    const hit = matchShortcut(e, document.querySelector('dialog[open]') !== null || toolbar.isCustomizingBar, shortcuts());
     if (!hit) return;
     // The map's menu opens only while the map has the keyboard; elsewhere the key is the browser's or the control's.
     if (hit.action.kind === 'menu') { if (heat.keyMenu()) e.preventDefault(); return; }
     e.preventDefault();
     const a = hit.action;
-    if (a.kind === 'timeframe') store.set({ timeframe: a.tf });
+    if (a.kind === 'timeframe') { store.set({ timeframe: a.tf }); const id = tfControlId(a.tf); if (id) toolbar.noteControlUse(id); }
     else if (a.kind === 'recenter') toolbar.onRecenter();
     else if (a.kind === 'now') heat.jumpToNow();
     else if (a.kind === 'zoom') heat.zoomStep(a.dir);
-    else if (a.kind === 'toggle') { store.set(togglePatch(store.state, a.feature)); toolbar.refreshOpenPanel(); }
-    else if (a.kind === 'fold') { store.set(foldPatch(store.state)); toolbar.refreshOpenPanel(); }
+    else if (a.kind === 'toggle') { store.set(togglePatch(store.state, a.feature)); toolbar.noteControlUse(a.feature); toolbar.refreshOpenPanel(); }
+    else if (a.kind === 'fold') { store.set(foldPatch(store.state)); toolbar.noteControlUse('tpo'); toolbar.refreshOpenPanel(); }
     else if (a.kind === 'column') layouts.toggleColumn(a.side);
     else if (a.kind === 'range') range.toggle();
     else if (a.kind === 'draw') drawBar.toggle();
     else if (a.kind === 'goto') toolbar.openGoTo();
     else if (a.kind === 'maximize') { const id = arrange.maximized ?? arrange.pointed; if (id) arrange.toggleMax(id); }
-    else if (a.kind === 'screenshot') void lazy(() => import('./screenshot/editor.ts')).then(m => m?.startScreenshot());
-    else if (a.kind === 'show') { store.set(showPatch(store.state, a.key)); toolbar.refreshOpenPanel(); }
+    else if (a.kind === 'screenshot') { toolbar.noteControlUse('shot'); void lazy(() => import('./screenshot/editor.ts')).then(m => m?.startScreenshot()); }
+    else if (a.kind === 'show') {
+      store.set(showPatch(store.state, a.key));
+      const id = a.key === 'script' ? 'scripts' : paneControlId(a.key);
+      if (id) toolbar.noteControlUse(id);
+      toolbar.refreshOpenPanel();
+    }
     else if (a.kind === 'step') store.set(timeframePatch(store.state, a.dir));
-    else if (a.kind === 'scope') store.set(scopePatch(store.state));
-    else if (a.kind === 'sounds') { toolbar.toggleSounds(); toolbar.refreshOpenPanel(); }
-    else if (a.kind === 'waves') { toolbar.toggleWaves(); toolbar.refreshOpenPanel(); }
+    else if (a.kind === 'scope') { store.set(scopePatch(store.state)); toolbar.noteControlUse('scope'); }
+    else if (a.kind === 'sounds') { toolbar.toggleSounds(); toolbar.noteControlUse('sound'); toolbar.refreshOpenPanel(); }
+    else if (a.kind === 'waves') { toolbar.toggleWaves(); toolbar.noteControlUse('waves'); toolbar.refreshOpenPanel(); }
     else if (a.kind === 'shade') toolbar.flipTheme();
-    else if (a.kind === 'coin') toolbar.openCoins();
+    else if (a.kind === 'coin') { toolbar.noteControlUse('market-pair'); toolbar.openCoins(); }
     else toolbar.openShortcuts();
   });
 
