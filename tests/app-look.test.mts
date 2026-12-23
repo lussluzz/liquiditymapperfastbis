@@ -26,6 +26,10 @@ test('readLook validates every field and defaults to Machined Cockpit with live-
   assert.deepEqual(custom, { design: 'avionics', led: 'badge', ledGlow: 'on', focus: 'brackets', cap: 'gear', finish: 'flat', fps: 'segment', backlight: 'amber' });
   assert.equal(sameLook(custom, { ...custom }), true);
   assert.equal(sameLook(custom, DEFAULT_LOOK), false);
+  // Retired `classic95` migrates cleanly to `retro95` with non-glowing lamps when Auto/absent, while preserving explicit overrides.
+  assert.deepEqual(readLook({ design: 'classic95' }), { ...DEFAULT_LOOK, design: 'retro95', ledGlow: 'off' });
+  assert.deepEqual(readLook({ design: 'classic95', ledGlow: 'auto' }), { ...DEFAULT_LOOK, design: 'retro95', ledGlow: 'off' });
+  assert.deepEqual(readLook({ design: 'classic95', ledGlow: 'on', fps: 'scope' }), { ...DEFAULT_LOOK, design: 'retro95', ledGlow: 'on', fps: 'scope' });
 });
 
 test('all 17 designs across the 6 design philosophies pair orthogonally with any palette while Baseline preserves legacy per-palette frames', () => {
@@ -60,7 +64,7 @@ test('all 17 designs across the 6 design philosophies pair orthogonally with any
       assert.ok((FINISH_STYLES as readonly string[]).includes(resolved.finish) && String(resolved.finish) !== 'auto');
       assert.ok((FPS_STYLES as readonly string[]).includes(resolved.fps));
       if (id === 'baseline') assert.equal(resolved.frame, p.frame, `baseline preserves ${themeId} frame`);
-      else if (id === 'retro95' || id === 'classic95') assert.equal(resolved.frame, 'bevel', `${id} engages bevel on ${themeId}`);
+      else if (id === 'retro95') assert.equal(resolved.frame, 'bevel', `${id} engages bevel on ${themeId}`);
       else assert.equal(resolved.frame, 'editor', `${id} uses orthogonal editor shell on ${themeId}`);
     }
   }
@@ -70,7 +74,7 @@ test('all 17 designs across the 6 design philosophies pair orthogonally with any
   assert.equal(resolveLook(PALETTES.dark!, { ...DEFAULT_LOOK, design: 'neumorph', finish: 'machined' }).finishCustom, true);
   assert.equal(resolveLook(PALETTES.dark!, { ...DEFAULT_LOOK, design: 'frosted', finish: 'bevel' }).frame, 'bevel');
   assert.equal(resolveLook(PALETTES.classicdark!, { ...DEFAULT_LOOK, design: 'retro95', finish: 'flat' }).frame, 'editor');
-  assert.equal(resolveLook(PALETTES.classic!, { ...DEFAULT_LOOK, design: 'classic95', finish: 'machined' }).frame, 'editor');
+  assert.equal(resolveLook(PALETTES.classic!, { ...DEFAULT_LOOK, design: 'mixer', finish: 'bevel' }).frame, 'bevel');
   assert.equal(resolveLook(PALETTES.classic!, { ...DEFAULT_LOOK, design: 'baseline', finish: 'flat' }).frame, 'editor');
   assert.equal(resolveLook(PALETTES.dark!, { ...DEFAULT_LOOK, design: 'baseline', finish: 'bevel' }).frame, 'bevel');
 });
@@ -186,7 +190,7 @@ test('chrome.css, chrome/studio.css, and styles.css enforce non-overlapping fold
   assert.ok(!chrome.includes('top: -13px'), 'bevel no longer uses overlapping negative-top fold key');
 
   // All designs, anatomy hooks, and bar-editor exclusions are present in chrome.css.
-  for (const token of ['data-design="baseline"', 'data-design="classic95"', 'data-design="retro95"', 'data-design="neows"', 'data-design="precision"', 'data-design="avionics"', 'data-design="vellum"', 'data-led="pill"', 'data-led="square"', 'data-led="badge"', 'data-focus="dashed"', 'data-focus="brackets"', 'data-cap="gear"', 'data-finish="flat"', 'data-finish="machined"', '.look-studio', '.bar-grip']) {
+  for (const token of ['data-design="baseline"', 'data-design="mixer"', 'data-design="retro95"', 'data-design="neows"', 'data-design="precision"', 'data-design="avionics"', 'data-design="vellum"', 'data-led="pill"', 'data-led="square"', 'data-led="badge"', 'data-focus="dashed"', 'data-focus="brackets"', 'data-cap="gear"', 'data-finish="flat"', 'data-finish="machined"', '.look-studio', '.bar-grip']) {
     assert.ok(chrome.includes(token), `chrome.css defines ${token}`);
   }
   assert.doesNotMatch(chrome, /:where\([^)]*::(?:before|after)/, 'no pseudo-elements inside :where() in chrome.css');
@@ -200,7 +204,7 @@ test('chrome.css, chrome/studio.css, and styles.css enforce non-overlapping fold
   assert.ok(chrome.includes(':root[data-led="pill"]:not([data-bar="compact"]) .toolbar.cockpit .led-btn'), 'pill LED beats bevel toolbar padding specificity');
   assert.ok(chrome.includes(':root[data-frame="bevel"][data-cap="gear"]:not([data-bar="compact"]) .split > .split-cfg::before'), 'gear cap beats bevel sliders specificity');
   assert.ok(chrome.includes(':root[data-focus="ring"] :is(button, select, summary):focus-visible'), 'ring focus overrides bevel dotted focus');
-  assert.ok(chrome.includes(':root[data-frame="bevel"]:where([data-design="classic95"]) .led-btn[data-state="on"]::before'), 'classic95 dark checkmarks beat dark bevel phosphor square');
+  assert.ok(chrome.includes(':where([data-design="mixer"]:not([data-frame="bevel"])) :is(.toolbar, .statusbar, .pane-head, .panel, .sheet, .replay-bar, .ls-specimen) button.on:where('), 'Analog Mixer latching rocker active rule present in chrome.css');
   assert.ok(chrome.includes(':root[data-led="badge"][data-theme="light"]:not([data-bar="compact"]) .led-btn[data-state="on"][data-note="running"]::before'), 'light WARN badge uses white text');
   assert.ok(!chrome.includes('background: var(--caution); color: #121418;'), 'no low-contrast dark text on light WARN badge');
 
@@ -262,8 +266,7 @@ test('Design Studio compact footer alignment, safe-area deduplication, touch tar
   assert.ok(studioCss.includes('padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));'), 'compact footer applies single safe-area bottom inset');
   assert.ok(studioCss.includes('min-height: 44px; height: auto;'), 'narrow/touch controls enforce 44px touch targets');
 
-  // Classic 95 Pure compact keeps solid --bar titlebar; ui-glass.ts excludes .look-studio subtree from WebGL glass rects.
-  assert.ok(chrome.includes(':root[data-frame="bevel"][data-design="classic95"][data-bar="compact"] :is(.panel-head, .sheet-head)'), 'Classic 95 Pure compact titlebar uses solid --bar');
+  // ui-glass.ts excludes .look-studio subtree from WebGL glass rects.
   assert.ok(chrome.includes('html[data-material="glass"] :is(.toolbar:not(.ls-mock-bar), .statusbar, .dock)'), 'Glass transparency skips .ls-mock-bar inside Design Studio');
   assert.ok(glass.includes("if (node.closest('.look-studio')) continue;"), 'ui-glass.ts #measure skips .look-studio subtree');
 });
@@ -504,7 +507,7 @@ test('Korry N-type transilluminated Key Backlight resolves on dark themes only a
   assert.ok(menuTs.includes('else if (!desktopLocked) lockDesktopGeometry();'), 'openMenu restores desktop geometry lock when transitioning back from compact mode');
 });
 
-test('Design Studio runtime behavior: two-column tabs, Top-3 curated themes stability, grouped More themes, Compare non-mutation, focus trap, and atomic Apply', async () => {
+test('Design Studio runtime behavior: three tabs, Top-3 curated themes stability, grouped More themes, Compare non-mutation, focus trap, and atomic Apply', async () => {
   const pg = new FakePage();
   const teardown = pg.install();
   const scheduled = new Map<number, FrameRequestCallback>();
@@ -577,10 +580,11 @@ test('Design Studio runtime behavior: two-column tabs, Top-3 curated themes stab
     // 1. No redundant Design dropdown; 5 canonical philosophies + 14 design chips + Style/Customize tabs render cleanly.
     assert.equal(pg.body.querySelector('.ls-drop-btn'), null, 'redundant Design dropdown is removed');
     const tabs = pg.body.querySelectorAll('.ls-tab');
-    assert.equal(tabs.length, 2, 'Style and Customize tabs rendered');
+    assert.equal(tabs.length, 3, 'Style, Glass and Customize tabs rendered');
     assert.equal(tabs[0]!.dataset.tab, 'style');
-    assert.equal(tabs[1]!.dataset.tab, 'customize');
-    assert.equal(tabs[1]!.dataset.modified, '0', 'Customize tab modified dot starts off for default anatomy');
+    assert.equal(tabs[1]!.dataset.tab, 'glass');
+    assert.equal(tabs[2]!.dataset.tab, 'customize');
+    assert.equal(tabs[2]!.dataset.modified, '0', 'Customize tab modified dot starts off for default anatomy');
 
     const philRows = pg.body.querySelectorAll('.ls-phil-row');
     assert.equal(philRows.length, 6, 'Design Studio renders 6 design philosophy rows');
@@ -702,7 +706,7 @@ test('Design Studio runtime behavior: two-column tabs, Top-3 curated themes stab
     // 10. Switch to Customize tab (preserving Style scroll position) -> 7 anatomy controls, 3x2 LED specimens, live glow sync, and modified dot!
     const scrollBox = pg.body.querySelector('.ls-inspector-scroll') as unknown as FakeElement & { scrollTop: number };
     scrollBox.scrollTop = 140;
-    tabs[1]!.click();
+    tabs[2]!.click();
     assert.equal(pg.body.querySelector('.ls-pane-style')!.hidden, true, 'Style pane hides on Customize tab');
     assert.equal(pg.body.querySelector('.ls-pane-customize')!.hidden, false, 'Customize pane shows on Customize tab');
     assert.equal(scrollBox.scrollTop, 0, 'Customize tab starts at its own saved scroll offset');
@@ -731,7 +735,7 @@ test('Design Studio runtime behavior: two-column tabs, Top-3 curated themes stab
     // Avionics MFD defaults ledGlow to 'off' -> inline LED icons mirror resolved ledGlow without changing outer shell.
     assert.equal(ledSeg.dataset.ledGlow, 'off', 'inline LED specimens reflect resolved ledGlow=off on Avionics MFD');
     ledBtns[4]!.click(); // stage Signal LED
-    assert.equal(tabs[1]!.dataset.modified, '1', 'staging an anatomy override lights Customize tab modified dot');
+    assert.equal(tabs[2]!.dataset.modified, '1', 'staging an anatomy override lights Customize tab modified dot');
 
     // Switching back to Style restores Style scroll position!
     scrollBox.scrollTop = 95;
@@ -1015,7 +1019,7 @@ test('Sounds & Waves LED flicker, compact select alignment, statusbar clearance,
   const bevelFlashEnd = chrome.indexOf('}', bevelFlashIdx);
   assert.ok(bevelFlashIdx > 0, 'Bevel flash rule present');
   const bevelFlashBlock = chrome.slice(bevelFlashIdx, bevelFlashEnd);
-  assert.ok(bevelFlashBlock.includes(':root[data-frame="bevel"] .led-btn.sound-btn.flash::before'), 'Bevel flash includes (0,5,1) selector to beat classic95 compact box-shadow: none');
+  assert.ok(bevelFlashBlock.includes(':root[data-frame="bevel"] .led-btn.sound-btn.flash::before'), 'Bevel flash includes (0,5,1) selector for compact specificity');
   assert.ok(bevelFlashBlock.includes(':root[data-frame="bevel"] .glass-btn.flash::before') && bevelFlashBlock.includes(':root[data-frame="bevel"] .led-btn.glass-btn.flash::before'), 'Bevel flash covers Waves LED (.glass-btn.flash)');
   assert.ok(!bevelFlashBlock.includes('bv-check-white') && !bevelFlashBlock.includes('var(--bar)'), 'Bevel flash never swaps LED into white checkmark on navy');
   assert.ok(bevelFlashBlock.includes('led-flicker 340ms ease-out forwards'), 'Bevel flash animates LED brightness flicker with forwards fill');
@@ -1141,5 +1145,195 @@ test('inline LED STYLE specimens, distinct Flat vs Machined finishes, and Astra 
       assert.ok(contrastRatio('#ffffff', c.caution) >= 4.5, `${tid}: light WARN badge >= 4.5:1`);
       assert.ok(contrastRatio('#ffffff', mixHex(p.ask, '#000000', 0.18)) >= 4.5, `${tid}: light ERR badge >= 4.5:1`);
     }
+  }
+});
+
+test('Design Studio Customize FOCUS RING live preview activates across App/Panel/States, survives diagonal sweep to Hold to compare, and clears cleanly', () => {
+  const pg = new FakePage();
+  const teardown = pg.install();
+  const scheduled = new Map<number, FrameRequestCallback>();
+  let nextRaf = 0;
+  const fns = new EventTarget();
+  const origWindow = globalThis.window;
+  const origMatchMedia = globalThis.matchMedia;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origGcs = globalThis.getComputedStyle;
+  const origPerf = globalThis.performance;
+  const origCreate = document.createElement;
+  const proto = FakeElement.prototype as unknown as Record<string, unknown>;
+  const origGetRootNode = proto.getRootNode;
+
+  try {
+    Object.assign(window, {
+      addEventListener: fns.addEventListener.bind(fns),
+      removeEventListener: fns.removeEventListener.bind(fns),
+    });
+    const fineMm = (q: string) => ({ matches: !q.includes('coarse'), addEventListener() {}, removeEventListener() {} });
+    (window as unknown as { matchMedia: typeof fineMm }).matchMedia = fineMm;
+    (globalThis as unknown as { matchMedia: typeof fineMm }).matchMedia = fineMm;
+    Object.assign(globalThis, {
+      requestAnimationFrame: (fn: FrameRequestCallback) => { scheduled.set(++nextRaf, fn); return nextRaf; },
+      cancelAnimationFrame: (id: number) => { scheduled.delete(id); },
+      getComputedStyle: () => ({ getPropertyValue: () => '', borderLeftWidth: '1', borderRightWidth: '1' }),
+      performance: { now: () => 1000 },
+    });
+    proto.getRootNode = () => document;
+    document.createElement = ((tag: string) => {
+      const n = new FakeElement(tag.toUpperCase());
+      Object.assign(n.style, { removeProperty: (p: string) => { delete n.style[p]; } });
+      return n;
+    }) as unknown as typeof document.createElement;
+
+    const anchor = document.createElement('button');
+    document.body.append(anchor);
+    const state = initialState();
+    state.theme = 'nightfall';
+    state.themePicked = true;
+    state.look = { ...DEFAULT_LOOK }; // machined -> auto focus resolves to 'ring'
+    state.material = 'solid';
+    const store = new Store(state);
+
+    openLookStudio(anchor, store, {
+      onApplied: () => {},
+      onEditCustomTheme: () => {},
+      onCustomizeBar: () => {},
+    });
+
+    const flushAllRaf = () => {
+      for (const [id, fn] of [...scheduled]) { scheduled.delete(id); fn(1016); }
+    };
+
+    const scope = pg.body.querySelector('.ls-mini-scope')!;
+    assert.ok(scope !== null, 'located miniature candidate scope');
+    const appFocusEl = () => scope.querySelector('.ls-mini-bar .split .led-btn.ls-sim-focus');
+    const panelFocusEl = () => scope.querySelector('.ls-mini-panel input[type="number"].ls-sim-focus');
+    const statesFocusEl = () => scope.querySelector('.ls-states-row button.ls-sim-focus');
+
+    // 1. Style tab and initial Customize tab stay uncluttered (no stuck focus ring in App/Panel).
+    assert.equal(scope.dataset.miniFocus, '0');
+    assert.equal(appFocusEl(), null);
+    pg.body.querySelector('.ls-tab[data-tab="customize"]')!.click();
+    assert.equal(scope.dataset.miniFocus, '0', 'switching to Customize does not prematurely stick focus ring');
+
+    const focusSeg = pg.body.querySelector('.ls-seg[data-anat="focus"]')! as unknown as FakeElement & { onpointerleave?: () => void };
+    const focusBtns = focusSeg.querySelectorAll('button') as unknown as Array<FakeElement & {
+      onpointerenter?: (e: { pointerType: string }) => void;
+      onfocus?: () => void;
+      onblur?: (e: { relatedTarget: unknown }) => void;
+    }>;
+    assert.deepEqual(focusBtns.map(b => b.dataset.value), ['auto', 'ring', 'dashed', 'brackets']);
+
+    const finishSeg = pg.body.querySelector('.ls-seg[data-anat="finish"]')! as unknown as FakeElement & { onpointerleave?: () => void };
+    const finishBtns = finishSeg.querySelectorAll('button') as unknown as Array<FakeElement & {
+      onpointerenter?: (e: { pointerType: string }) => void;
+    }>;
+    const ledBtns = pg.body.querySelectorAll('.ls-seg[data-anat="led"] button');
+
+    // 2. Hovering Dashed in FOCUS RING immediately previews dashed focus on App Liq levels key and clears cleanly on leave.
+    focusBtns[2]!.onpointerenter?.({ pointerType: 'mouse' });
+    flushAllRaf();
+    assert.equal(scope.dataset.miniFocus, '1', 'hovering FOCUS RING activates live focus preview');
+    assert.equal(scope.dataset.focus, 'dashed', 'hovering Dashed updates candidate data-focus');
+    assert.ok(appFocusEl() !== null, 'App miniature shows live .ls-sim-focus on Liq levels');
+
+    focusSeg.onpointerleave?.();
+    flushAllRaf();
+    assert.equal(scope.dataset.miniFocus, '0', 'leaving FOCUS RING without clicking clears live focus preview');
+    assert.equal(scope.dataset.focus, 'ring', 'leaving FOCUS RING restores staged Machined default ring');
+    assert.equal(appFocusEl(), null);
+
+    // 3. Clicking Brackets (which also focuses the button in real browsers!) activates sticky focus preview, yields while hovering Button finish, and restores for Hold to compare!
+    focusBtns[3]!.onfocus?.();
+    focusBtns[3]!.click();
+    assert.equal(scope.dataset.miniFocus, '1');
+    assert.equal(scope.dataset.focus, 'brackets');
+    assert.ok(appFocusEl() !== null, 'clicking Brackets lights up App Liq levels focus target');
+
+    focusSeg.onpointerleave?.();
+    assert.equal(scope.dataset.miniFocus, '1', 'focus preview stays active after moving mouse off FOCUS RING');
+
+    // Even while Brackets button still holds DOM focus (`focusFocused === true`), hovering another Customize row suppresses the focus preview cleanly!
+    finishBtns[1]!.onpointerenter?.({ pointerType: 'mouse' });
+    flushAllRaf();
+    assert.equal(scope.dataset.miniFocus, '0', 'hovering another anatomy row yields unobstructed preview even while clicked FOCUS RING button retains DOM focus');
+    finishSeg.onpointerleave?.();
+    flushAllRaf();
+    assert.equal(scope.dataset.miniFocus, '1', 'leaving neighbor row restores sticky focus preview on way to Hold to compare');
+    focusBtns[3]!.onblur?.({ relatedTarget: null });
+    assert.equal(scope.dataset.miniFocus, '1', 'blurring FOCUS RING button onto Hold to compare keeps sticky preview active');
+
+    // Hold to compare flips candidate data-focus to Original ('ring') while keeping .ls-sim-focus active!
+    const compareBtn = pg.body.querySelector('.ls-compare-btn')! as unknown as FakeElement & {
+      onpointerdown?: (e: { pointerType: string; button: number; pointerId: number }) => void;
+      onpointerup?: (e: { pointerType: string }) => void;
+    };
+    compareBtn.onpointerdown?.({ pointerType: 'mouse', button: 0, pointerId: 1 });
+    assert.equal(scope.dataset.miniFocus, '1', 'Hold to compare keeps live focus target visible');
+    assert.equal(scope.dataset.focus, 'ring', 'Hold to compare flips miniature to committed focus style');
+    assert.ok(appFocusEl() !== null, 'App focus target remains lit during Hold to compare');
+    compareBtn.onpointerup?.({ pointerType: 'mouse' });
+    assert.equal(scope.dataset.focus, 'brackets', 'releasing Hold to compare restores staged Brackets');
+    assert.equal(scope.dataset.miniFocus, '1');
+
+    // 4. Switching preview modes (`App` -> `Panel` -> `States & menu` -> `App`) tracks live focus target cleanly.
+    const modeBtns = pg.body.querySelectorAll('.ls-mode-seg button');
+    modeBtns[1]!.click(); // Panel
+    assert.equal(appFocusEl(), null);
+    assert.ok(panelFocusEl() !== null, 'Panel mode highlights Threshold numeric input while focus preview is active');
+    modeBtns[2]!.click(); // States & menu
+    assert.equal(appFocusEl(), null);
+    assert.equal(panelFocusEl(), null);
+    assert.ok(statesFocusEl() !== null, 'States & menu displays permanent Focused specimen');
+    modeBtns[0]!.click(); // App
+    assert.ok(appFocusEl() !== null, 'returning to App restores Liq levels focus target');
+
+    // 5. Clicking another Customize control clears sticky focus preview cleanly.
+    ledBtns[4]!.click(); // Signal LED
+    assert.equal(scope.dataset.miniFocus, '0', 'clicking another Customize option clears sticky focus preview');
+    assert.equal(appFocusEl(), null);
+
+    // 6. Keyboard focus on FOCUS RING activates live focus preview and clears on blur outside group.
+    focusBtns[1]!.onfocus?.();
+    flushAllRaf();
+    assert.equal(scope.dataset.miniFocus, '1', 'keyboard focus on FOCUS RING activates live focus preview');
+    assert.equal(scope.dataset.focus, 'ring');
+    focusBtns[1]!.onblur?.({ relatedTarget: null });
+    flushAllRaf();
+    assert.equal(scope.dataset.miniFocus, '0', 'blurring outside FOCUS RING clears hover/focus preview');
+
+    // 7. Reset and switching back to Style tab both clear sticky focus preview cleanly.
+    focusBtns[2]!.click(); // Dashed
+    assert.equal(scope.dataset.miniFocus, '1');
+    pg.body.querySelector('.ls-reset-btn')!.click();
+    assert.equal(scope.dataset.miniFocus, '0', 'Reset clears sticky focus preview');
+
+    focusBtns[2]!.click(); // Dashed again
+    assert.equal(scope.dataset.miniFocus, '1');
+    pg.body.querySelector('.ls-tab[data-tab="style"]')!.click();
+    assert.equal(scope.dataset.miniFocus, '0', 'switching back to Style tab clears sticky focus preview');
+
+    // 8. CSS token severance & deep focus-visible coverage invariants.
+    const chrome = fs.readFileSync('src/app/chrome.css', 'utf8');
+    const studioTs = fs.readFileSync('src/app/look-studio.ts', 'utf8');
+    assert.ok(studioTs.includes('--fb-ink: initial;') && studioTs.includes('--fb-in: initial;'), 'Shadow DOM token reset severs focus-bracket custom properties');
+    assert.ok(!chrome.includes(':root[data-focus="brackets"][data-design="mixer"]:not([data-frame="bevel"]) :is(button, select, summary):focus-visible'), 'Brackets never clobbers Analog Mixer solid-accent Apply/Compare button fills with --face');
+    assert.ok(chrome.includes('var(--face) 51% 100%), var(--face);') && chrome.includes('color-mix(in srgb, var(--ui) 16%, var(--face)) 50% 100%), color-mix(in srgb, var(--ui) 16%, var(--face));'), 'Analog Mixer rockers declare opaque fallback background-color for Brackets reticle');
+    assert.ok(chrome.includes(':root[data-focus="ring"][data-philosophy][data-theme]:not([data-frame="bevel"]) :is(input[type="number"]'), 'Ring focus overrides Neumorphism input outline:none with parity to Dashed and Brackets');
+    assert.ok(chrome.includes(':root[data-focus="brackets"]:is([data-design="baseline"], [data-design="mixer"]):not([data-frame="bevel"], [data-frame="textmode"]) .panel .seg:not(.plain) button.on:is(:focus-visible, .ls-sim-focus)'), 'inverse --fb-ink on .panel .seg button.on scopes strictly to solid-accent Baseline/Mixer (never low-contrast white on Vellum/tinted designs)');
+    assert.ok(chrome.includes(':root[data-focus="brackets"][data-frame="bevel"][data-finish][data-theme] select:focus-visible'), 'Brackets preserves Win95 Bevel select dropdown glyph');
+    assert.ok(chrome.includes(':root[data-focus="dashed"][data-theme] :is(.panel, .sheet) .switch input:focus-visible + i'), 'data-focus styles extend to panel/sheet toggle switches');
+    assert.ok(chrome.includes('--fb-ink: var(--on-ui, #ffffff);'), 'Brackets switches to high-contrast inverse ink on solid-accent buttons');
+  } finally {
+    closeLookStudio();
+    document.createElement = origCreate;
+    if (origGetRootNode === undefined) delete proto.getRootNode; else proto.getRootNode = origGetRootNode;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    globalThis.getComputedStyle = origGcs;
+    globalThis.performance = origPerf;
+    globalThis.matchMedia = origMatchMedia;
+    globalThis.window = origWindow;
+    teardown();
   }
 });
