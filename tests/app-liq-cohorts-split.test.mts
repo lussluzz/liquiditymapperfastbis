@@ -76,7 +76,7 @@ test('its words: named from the group names, a name over each column, what all t
 test('its room: 300 px where the plot keeps the desktop\'s floor, else one column; three sub-columns and the pointer\'s one', () => {
   const pair = splitPair(cohorts(), true)!;
   assert.equal(splitWidth(pair), 300); assert.equal(splitWidth(splitPair(readLiqLevels({ liq: true, split: 'pnl' }), true)!), SPLIT_COLUMN_W);
-  const base = { shown: true, compact: false, strip: 16, column: 128, floor: MAP_PLOT_FLOOR };
+  const base = { shown: true, compact: false, column: 128, floor: MAP_PLOT_FLOOR };
   assert.equal(liqColumnWidth({ ...base, split: 300, plotUnsplit: MAP_PLOT_FLOOR + 172 }), 300, 'just room for three');
   assert.equal(liqColumnWidth({ ...base, split: 300, plotUnsplit: MAP_PLOT_FLOOR + 171 }), 128, 'a pixel short: one column, never two of the three');
   assert.equal(liqColumnWidth({ ...base, split: true, plotUnsplit: MAP_PLOT_FLOOR + 72 }), SPLIT_COLUMN_W, 'two as before');
@@ -122,9 +122,11 @@ test('three lanes and six: in order, as wide as each other, never outside the st
   for (const n of [3, 6]) for (const takes of [true, false]) for (let w = 0; w <= 320; w++) {
     const l = splitLanes(100, 100 + w, takes, n), all = [...(l.takes ? [l.takes] : []), ...l.lanes];
     if (w < n * 2 + 2 * (n - 1)) { assert.equal(l.lanes.length, 1); continue; }
-    assert.equal(l.lanes.length, n); assert.equal(all[0]!.x0, 100); assert.equal(all.at(-1)!.x1, 100 + w);
+    // Equal to the pixel (2026-12-24: −PnL's was up to 2 px wider than Everyone's); what does not divide stays free before the first.
+    assert.equal(l.lanes.length, n); assert.equal(all.at(-1)!.x1, 100 + w); if (l.takes) assert.equal(l.takes.x0, 100);
+    const free = l.lanes[0]!.x0 - (l.takes ? l.takes.x1 + 2 : 100); assert.ok(free >= 0 && free < n, `${n} ${w}: ${free} px free`);
     all.forEach((lane, i) => { assert.ok(lane.x1 - lane.x0 >= 2, `${n} ${w}`); if (i) assert.ok(lane.x0 - all[i - 1]!.x1 >= 2, `${n} ${w}`); });
-    assert.equal(new Set(l.lanes.slice(0, -1).map(x => x.x1 - x.x0)).size, 1);
+    assert.equal(new Set(l.lanes.map(x => x.x1 - x.x0)).size, 1, `${n} ${w}`);
   }
 });
 
