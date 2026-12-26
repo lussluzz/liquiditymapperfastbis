@@ -45,7 +45,7 @@ export function homeScreenSteps(add: string, ...last: string[]): HTMLElement {
  */
 function ledArrowIcon(): HTMLElement | SVGSVGElement {
   if (typeof document === 'undefined' || typeof document.createElementNS !== 'function') return el('span', { class: 'install-led' });
-  const svg = node('svg', { viewBox: '0 0 20 20', width: '20', height: '20', 'aria-hidden': 'true', class: 'install-led' });
+  const svg = node('svg', { viewBox: '0 .25 20 20', width: '20', height: '20', 'aria-hidden': 'true', class: 'install-led' });
   const defs = node('defs', {});
   const grad = node('linearGradient', { id: 'install-facet', x1: '0', y1: '0', x2: '1', y2: '1' });
   grad.append(
