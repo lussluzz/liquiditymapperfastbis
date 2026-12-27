@@ -12,12 +12,14 @@ import type { SceneId } from '../macro/tour/scenes.ts';
  * `part` is the heading the contents list shows above a section: it starts a group of sections, which run on until the next `part`.
  * `book`: each of the page's two views has a guide of its own in the one window (`sectionsOf`); a section without one is the Live view's.
  * `show` on a block (for a list: by item): the part of the Macro view's tour that shows what is said there, played on the page by its "Show me".
- * `go` on a paragraph: a key under it that starts what it tells of, the whole of that tour or the course.
+ * `go` on a paragraph: a key under it that starts what it tells of, the whole of that tour or the course, or one chapter of the course.
  */
-export type FigureId = 'anatomy' | 'macro-anatomy' | 'level-select' | 'colours' | 'recording' | 'zoom-price' | 'zoom-time' | 'pan' | 'flow' | 'mirror' | 'footprint' | 'plus-history' | 'plus-groups' | 'plus-trades' | 'plus-heal' | 'macro-compass' | 'macro-horizon' | 'positions-life' | 'positions-size' | 'positions-pane' | 'market-orders' | 'scales' | 'skiron' | 'argus' | 'argus-stripe';
+export type FigureId = 'anatomy' | 'macro-anatomy' | 'level-select' | 'colours' | 'recording' | 'zoom-price' | 'zoom-time' | 'pan' | 'flow' | 'mirror' | 'footprint' | 'plus-history' | 'plus-groups' | 'plus-trades' | 'plus-heal' | 'macro-compass' | 'macro-followed' | 'macro-horizon' | 'positions-life' | 'positions-size' | 'positions-pane' | 'market-orders' | 'scales' | 'skiron' | 'argus' | 'argus-stripe';
 
+/** Where the key under a paragraph leads: the tour, the course, or the chapter of the course with that id. */
+export type Way = 'tour' | 'course' | 'followed';
 export type Block =
-  | { t: 'p'; text: string; show?: SceneId; go?: 'tour' | 'course' }
+  | { t: 'p'; text: string; show?: SceneId; go?: Way }
   | { t: 'list'; items: string[]; show?: Readonly<Record<number, SceneId>> }
   | { t: 'note'; kind?: 'tip' | 'warn'; text: string }
   | { t: 'fig'; id: FigureId; caption: string }
@@ -716,10 +718,30 @@ export const SECTIONS: readonly Section[] = [
         '**Pull a line**, or its tag on the price scale, to draw it at a multiple of itself: at ×2 it sits at twice its price on every day. The original line stays on the chart as **dots**. **Thermocap** is one to try: it adds up what all the new coins ever paid to miners were worth on the day they were earned. Pulled up to a great high, it shows how many times that sum the market was worth, so you can see at a glance if other highs reached the same multiple.',
         '**Put a line back** with the **↺** beside its name, by double-clicking it, or with [[Ctrl]] + [[Z]]. **Reset the chart**, under the indicator names and in the chart\'s right-click menu, puts every line and strip back in place and returns to the opening range: the whole history, or the last eight years on a phone. Your drawings stay as they are.',
         'The **÷** beside an indicator\'s name measures the price *against* that line instead of in dollars: the line becomes flat, and you see how far the price stands from it.',
-        '**Rest the pointer on a line** in the price chart (on a phone, tap it) and a box shows how long the price had been above or below it by that day. The top bar fills day by day, with a dashed outline for what was still to come. Each bar below is an earlier time, on the same scale, so you can tell at a glance which lasted longer. If the price crosses back for less than 30 days, the stretch continues. Stretches under five days are left out.',
-        '**Point into a strip** and a line crosses it at that height, showing the reading beside the scale. Rest the line on one low and every other low that went as deep is shaded. The same works for highs. Two numbers at the line\'s end count the days the reading was above and below it, and over a shaded stretch a box shows how long it had lasted by that day, alongside the earlier ones.',
+        '**Rest the pointer on a line** in the price chart (on a phone, tap it) and a box shows how long the price had been above or below it by that day. The top bar fills day by day, with a dashed outline for what was still to come. Each bar below is an earlier time, on the same scale, so you can tell at a glance which lasted longer. If the price crosses back for less than 30 days, the stretch continues. Stretches under five days are left out. **Press** there to see what followed the earlier crossings.',
+        '**Point into a strip** and a line crosses it at that height, showing the reading beside the scale. Rest the line on one low and every other low that went as deep is shaded. The same works for highs. Two numbers at the line\'s end count the days the reading was above and below it, and over a shaded stretch a box shows how long it had lasted by that day, alongside the earlier ones. **Press** there to see what followed.',
       ] },
       { t: 'note', kind: 'warn', text: 'Many of these are built from the same prices, so ten lit lamps are not ten opinions. None of them says where the price goes next, and nothing here is advice.' },
+    ],
+  },
+  {
+    id: 'macro-followed', title: 'What followed', book: 'macro',
+    blocks: [
+      { t: 'p', text: 'The price falls below its 200-week average, or a signal appears on the Compass. What did the price do the times before? **What followed** draws each earlier path from this crossing\'s day and price.', show: 'followed' },
+      { t: 'fig', id: 'macro-followed', caption: 'A made-up price. The lines show what happened after the first three falls below the average, all starting at the fourth.' },
+      { t: 'list', items: [
+        '**Press an indicator line in the price chart** or a level in a strip while its box with the days is showing. On a phone, tap twice. The earlier paths start at the last crossing before the day you pressed and show only what was known then. Press again or use [[Esc]] to hide them.',
+        '**Press a Compass mark** to see what followed earlier signals of the same kind.',
+        '**Each line shows one earlier crossing**. Older lines are fainter, and the label at the end shows how far the price had moved. An **↑** marks a line that goes off the top of the chart. The dotted line and the grey tag on the price scale mark the price at the crossing.',
+        '**The thin vertical line marks today**, and the dots on it show where each earlier line stood after the same number of days. The row at the top left says how far this time has moved and whether it is above, below or among the earlier ones.',
+        '**How many were higher by the end** is shown in the same row, next to how often that happened from any day in those years. If the two are close, the crossing itself made little difference.',
+        '**Point at a day**, and the row and labels update to that day. Near a line, a box shows how far it had moved from the crossing and from the day this time has reached, its lowest and highest close, and when the price crossed back.',
+        '**Press the first figures in the row** to see only the days so far across the whole chart: where did this time pull away from the earlier ones? Press again to go back to the months ahead.',
+        '**The button with the months** sets how far the lines run: 6, 12 or 24 months. *At today\'s price* starts each line from the same number of days after its crossing, set to today\'s price, so what it gained or lost before then is left out. *Scaled to today\'s swings* adjusts each line to match the price swings in the year before this crossing, as Bitcoin swung far more in its early years.',
+        '**Short crossings count too**. On its day, nobody knows how long one will last. The box with the days leaves out periods under five days.',
+      ] },
+      { t: 'p', go: 'followed', text: 'What can a handful of earlier lines tell you? The course has a chapter on this, with real days from Bitcoin\'s history so you can judge for yourself.' },
+      { t: 'note', kind: 'warn', text: 'There were few earlier crossings, and each had its own causes. The lines show only what happened then.' },
     ],
   },
   {
@@ -749,7 +771,7 @@ export const SECTIONS: readonly Section[] = [
       { t: 'list', items: [
         '**The gauge** in the bar shows the zone for the day you point at. Press it to draw the Compass. Right-click it, or press the button beside it, to open all it shows in one card.',
         '**The strip** under the price shows every reading since 2011 on a scale that never changes. The numbers inside it mark the highest and lowest reading between two halvings. Drag its top edge up to make it taller, or press the grip on that edge to expand it to nearly half the chart. Other indicator strips work the same way.',
-        '**A disc** marks the day the reading entered *Value* or *Cycle risk*, and **a diamond** the day it entered *Deep value* or *Extreme risk*. That is the day it crossed into the zone, rarely the lowest or highest point. Its level extends as a solid line while that signal holds. Where it is dashed, the next move into the zone starts a new one. Point at a mark to see what followed, and how long the price had stayed past that level each time before.',
+        '**A disc** marks the day the reading entered *Value* or *Cycle risk*, and **a diamond** the day it entered *Deep value* or *Extreme risk*. That is the day it crossed into the zone, rarely the lowest or highest point. Its level extends as a solid line while that signal holds. Where it is dashed, the next move into the zone starts a new one. Point at a mark to see what followed, and how long the price had stayed past that level each time before. **Press** the mark to plot what followed earlier signals of the same kind.',
         '**The ruler** beside the price scale shows at which prices those zones begin today. Point at any price there, and the gauge and strip show what a close at that price would read.',
         '**Right of today** you can point at a price on any day up to two years ahead. The strip draws a path as if the price moved there in equal steps, and the ruler shifts to that day\'s zones. You can also point at a reading in the strip. The chart shows the price that would produce it that day. Press to pin the price and press [[Esc]] to clear it. On a touch screen, press and drag in the strip to the right of today. The price follows your finger.',
         '**The marks across the path** show where the reading would enter a different range. Pin the price, then point at a mark or tap it to see which range starts there, on which day and at what price.',
