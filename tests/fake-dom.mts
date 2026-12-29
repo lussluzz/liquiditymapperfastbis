@@ -60,6 +60,7 @@ export class FakeElement {
   get form(): FakeElement | null { let n = this.parent; while (n && n.tagName !== 'FORM') n = n.parent; return n; }
   get childElementCount(): number { return this.children.filter(c => c instanceof FakeElement).length; }
   get parentElement(): FakeElement | null { return this.parent; }
+  get lastChild(): FakeElement | FakeText | null { return this.children.at(-1) ?? null; }
   get firstElementChild(): FakeElement | null { return this.children.find((c): c is FakeElement => c instanceof FakeElement) ?? null; }
   setAttribute(name: string, value: string): void { this.attrs.set(name, String(value)); if (name === 'class') this.className = String(value); if (name === 'id') this.id = String(value); }
   getAttribute(name: string): string | null { if (name === 'class') return this.className || null; if (name === 'id') return this.id || null; return this.attrs.get(name) ?? null; }
@@ -93,6 +94,7 @@ export class FakeElement {
     if (child instanceof FakeElement && page && page.activeElement && (page.activeElement === child || child.contains(page.activeElement))) page.activeElement = page.body;
   }
   remove(): void { this.parent?.removeChild(this); }
+  before(...nodes: FakeElement[]): void { const at = this.parent, i = at?.children.indexOf(this) ?? -1; if (at && i >= 0) at.children.splice(i, 0, ...nodes.map(n => at.#adopt(n))); }
   replaceWith(node: FakeElement): void { const at = this.parent, i = at?.children.indexOf(this) ?? -1; if (!at || i < 0) return; at.children.splice(i, 1, at.#adopt(node)); at.#forget(this); }
   contains(other: unknown): boolean { let n = other instanceof FakeElement || other instanceof FakeText ? other : null; while (n) { if (n === this) return true; n = n.parent; } return false; }
   addEventListener(type: string, fn: Listener): void { let s = this.#listeners.get(type); if (!s) this.#listeners.set(type, s = new Set()); s.add(fn); }

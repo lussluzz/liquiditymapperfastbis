@@ -3,6 +3,7 @@ import { countsGrowth, type Projection, type Pt } from '../geometry.ts';
 import type { Anchor, Drawing } from '../model.ts';
 import type { KitEnv } from './hook.ts';
 import type { Look, Shape } from './shapes.ts';
+import type { Tool } from './tool.ts';
 
 /** A price for every moment: a straight line on the drawing's own ruler, a level, a curve. */
 export type PriceAt = (t: number) => number;
@@ -31,13 +32,13 @@ export class Ctx {
   readonly log: boolean; readonly growth: boolean;
   /** The first and last moment in view, a little past the edges. */
   readonly t0: number; readonly t1: number;
-  constructor(readonly d: Drawing, readonly pr: Projection, readonly env: KitEnv, readonly draft = false) {
+  constructor(readonly d: Drawing, readonly pr: Projection, readonly env: KitEnv, readonly draft = false, /** What may be set for its tool: a number out of its range counts as not set. */ private readonly choices: Tool['opts'] = undefined) {
     this.a = d.points; this.log = countsGrowth(pr); this.growth = d.ruler === 'growth'; this.q = d.points.map(q => this.at(q.t, q.p)); this.t0 = pr.t(-60); this.t1 = pr.t(pr.w + 60);
   }
   get days(): Days | null { return this.env.days; }
   get n(): number { return this.a.length; }
   opt(key: string, fallback: string): string; opt(key: string, fallback: number): number; opt(key: string, fallback: boolean): boolean;
-  opt(key: string, fallback: string | number | boolean): string | number | boolean { const v = this.d.opts?.[key]; return typeof v === typeof fallback ? v! : fallback; }
+  opt(key: string, fallback: string | number | boolean): string | number | boolean { const v = this.d.opts?.[key], o = this.choices?.[key]; return typeof v !== typeof fallback || (typeof v === 'number' && o?.kind === 'number' && !(v >= o.min && v <= o.max)) ? fallback : v!; }
   /** Work done once for a drawing and a history, however often it is painted. */
   memo<T>(key: string, make: () => T): T {
     let m = memos.get(this.d); if (!m) memos.set(this.d, m = new Map()); const held = m.get(key); if (held && held.days === this.env.days) return held.value as T;
@@ -60,7 +61,9 @@ export class Ctx {
   g(v: number): number { return this.growth ? Math.exp(v) : v; }
   /** The price a share `v` of the way from `a` to `b` on the ruler. */
   mix(a: number, b: number, v: number): number { return this.g(this.f(a) + (this.f(b) - this.f(a)) * v); }
-  at(t: number, p: number): Pt { return { x: this.pr.x(t), y: p > 0 && Number.isFinite(p) ? Math.max(-1e5, Math.min(1e5, this.pr.y(p))) : 1e5 }; }
+  /** Whether a price can stand on this chart: above zero, or any reading in a pane that counts in steps. */
+  on(p: number): boolean { return Number.isFinite(p) && (p > 0 || this.pr.plain === true); }
+  at(t: number, p: number): Pt { return { x: this.pr.x(t), y: this.on(p) ? Math.max(-1e5, Math.min(1e5, this.pr.y(p))) : 1e5 }; }
   /** The line through two points, as a price for every moment. Two points at one moment make none (NaN). */
   through(a: Anchor, b: Anchor): PriceAt { const fa = this.f(a.p), k = (this.f(b.p) - fa) / (b.t - a.t); return t => this.g(fa + k * (t - a.t)); }
   /** The same line through another point. */
@@ -88,7 +91,7 @@ export class Ctx {
     if (a.t === b.t) { this.line([this.at(a.t, a.p), this.at(b.t, b.p)], look); return null; }
     const [s, e] = a.t < b.t ? [a, b] : [b, a], price = this.through(s, e); this.curve(price, left ? this.t0 : s.t, right ? this.t1 : e.t, look); return price;
   }
-  level(p: number, t0: number, t1: number, look: Look = {}): void { if (p > 0) this.line([this.at(t0, p), this.at(t1, p)], { mark: 'price', ...look }); }
+  level(p: number, t0: number, t1: number, look: Look = {}): void { if (this.on(p)) this.line([this.at(t0, p), this.at(t1, p)], { mark: 'price', ...look }); }
   upright(t: number, look: Look = {}): void { const x = this.pr.x(t); this.line([{ x, y: -50 }, { x, y: this.pr.h + 50 }], { mark: 'time', ...look }); }
   /** The area between two prices over a stretch of time. */
   between(p: PriceAt, r: PriceAt, t0: number, t1: number, look: Look = {}): void { this.fill([...this.sampled(p, t0, t1), ...this.sampled(r, t0, t1).reverse()], look); }

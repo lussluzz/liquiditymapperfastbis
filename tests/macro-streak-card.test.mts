@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY, type Days } from '../src/app/macro/candles.ts';
-import { streakSays, type Asked, type Press } from '../src/app/macro/streak-card.ts';
+import type { ChartMark } from '../src/app/macro/chart.ts';
+import { markSays, pressSays, streakSays, type Asked, type Press } from '../src/app/macro/streak-card.ts';
 import { streakOn } from '../src/app/macro/streaks.ts';
 
 /** Days above (+) and below (−) a line at 0, from lengths. */
@@ -42,7 +43,13 @@ test('of many times the newest six have a bar, and the longest of all is named',
   assert.equal(bars(q).length, 7); assert.equal(last, '|Earlier times: 8, typically 45 days, longest 400');
 });
 
+test('a mark of the chart’s own says what it stands for: the ring where a rule was published, and the days a reading was at its highest or lowest', () => {
+  const mark = (more: Partial<ChartMark>): string[] => markSays({ kind: 'high', id: 'a', name: 'A reading', color: '#123456', day: 4, x: 0, y: 0, said: '7.24', place: 0.973, early: false, ...more }, 'Dec 7, 2017', 'October 2018').map(l => `${l.label ?? ''}|${l.text}`.replace(/\s/g, ' '));
+  assert.deepEqual(mark({}), ['A reading|7.24', '|In its highest 5 % so far', '|Dec 7, 2017 · higher than 97 % of the days before']); assert.deepEqual(mark({ kind: 'low', place: 0.012, early: true }), ['A reading|7.24', '|In its lowest 5 % so far', '|Dec 7, 2017 · higher than 1.2 % of the days before', '|Before the rule was published']);
+  assert.deepEqual(mark({ kind: 'born', said: '', place: NaN }), ['A reading|', 'Published|October 2018', '|What is faint on the chart and dashed on its gauge came before that day. The rule was made knowing that past.']);
+});
+
 test('what a press on it does stands last, after a rule, in a finger’s words or a mouse’s; where it does nothing there is no such line', () => {
   const q = ask(days(-60, 30), 'above', 65, '3.35'), last = (press: Press, touch = false) => streakSays({ ...q, touch }, press).at(-1)!; assert.deepEqual(streakSays(q, null), streakSays(q));
-  assert.deepEqual([last('see'), last('hide'), last('see', true), last('hide', true)].map(l => l.text), ['Press to see what followed earlier times', 'Press to hide what followed', 'Tap again to see what followed earlier times', 'Tap again to hide what followed']); assert.equal(last('see').rule, true);
+  assert.deepEqual([last('see'), last('hide'), last('see', true), last('hide', true), last({ what: 'Fell below it', n: 1, day: 'Aug 3, 2018' }), last({ what: 'Fell below it', n: 4, day: 'Aug 3, 2018' }, true)].map(l => l.text), ['Press to see what followed earlier times', 'Press to hide what followed', 'Tap again to see what followed earlier times', 'Tap again to hide what followed', 'Press to start the lines on Aug 3, 2018', 'Tap again to start the lines on Aug 3, 2018']); assert.equal(last('see').rule, true); assert.deepEqual(pressSays({ what: 'Fell below it', n: 4, day: 'Aug 3, 2018' }, false).map(l => l.text), ['Fell below it · 4 earlier times', 'Press to start the lines on Aug 3, 2018']);
 });

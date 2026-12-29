@@ -3,7 +3,7 @@ import test from 'node:test';
 import { FakeElement, FakePage } from './fake-dom.mts';
 import { startDevice } from '../src/app/device.ts';
 import type { ChartLine, MacroChart } from '../src/app/macro/chart.ts';
-import { Legend, type LegendHost, type LegendLine } from '../src/app/macro/legend.ts';
+import { Legend, type LegendHost, type LegendLine, roomOf } from '../src/app/macro/legend.ts';
 import { DETENT, Moves, pulledTo, samePlaces, withMultiple, type Moved } from '../src/app/macro/pull.ts';
 import { MacroView } from '../src/app/macro/scale.ts';
 import { changeText, macroPrice } from '../src/app/macro/dates.ts';
@@ -66,9 +66,9 @@ function legend(run: (say: (lines: LegendLine[], moved: boolean) => void, root: 
   const pg = new FakePage(), done = pg.install();
   try {
     const n = 5, c = Float64Array.from({ length: n }, (_, i) => 100 + i), asked: string[] = [], tell = (what: string) => (...a: unknown[]): void => { asked.push([what, ...a.filter(x => typeof x === 'string')].join(' ')); };
-    const bars = { n, grain: 'day', t: Float64Array.from({ length: n }, (_, i) => i * 864e5), end: Float64Array.from({ length: n }, (_, i) => (i + 1) * 864e5), o: c, h: c, l: c, c };
-    const chart = { days: { from: 0, n, o: c, h: c, l: c, c, v: c }, pointer: null, flat: 0, unit: 1, bars: () => bars, barUnder: () => null } as unknown as MacroChart;
-    const host = { coin: () => 'BTC', title: () => 'BTC', about: tell('about'), remove: tell('remove'), measure: tell('measure'), multiple: tell('multiple'), home: tell('home'), reset: tell('reset'), measuring: () => '', light: () => {}, sources: () => 'Binance', asOf: () => null, horizon: () => false, folds: tell('folds') } as unknown as LegendHost;
+    const bars = { n, grain: 'day', t: Float64Array.from({ length: n }, (_, i) => i * 864e5), end: Float64Array.from({ length: n }, (_, i) => (i + 1) * 864e5), o: c, h: c, l: c, c, first: Int32Array.from(c.keys()), last: Int32Array.from(c.keys()) };
+    const chart = { days: { from: 0, n, o: c, h: c, l: c, c, v: c }, pointer: null, flat: 0, unit: 1, bars: () => bars, barUnder: () => null, closeOn: (d: number) => c[d] } as unknown as MacroChart;
+    const host = { coin: () => 'BTC', title: () => 'BTC', parts: () => [], about: tell('about'), remove: tell('remove'), measure: tell('measure'), multiple: tell('multiple'), home: tell('home'), reset: tell('reset'), measuring: () => '', light: () => {}, sources: () => 'Binance', asOf: () => null, horizon: () => false, folds: tell('folds') } as unknown as LegendHost;
     const l = new Legend(chart, host), root = l.root as unknown as FakeElement;
     const line = (id: string, by: number, home = 1): LegendLine => ({ id, name: `Line ${id}`, short: id, by, moved: by !== home, early: false, lines: [{ id, name: id, color: '#abc', width: 1, dashed: false, data: c, by, home, since: 0 } as ChartLine] });
     run((lines, moved) => l.say(lines, n - 1, moved), root, asked, line, chart, l, host as unknown as Record<string, unknown>);
@@ -90,6 +90,12 @@ test('a line off its own place says so beside its name, with the key that puts i
   say([line('a', 1), line('b', 1), line('c', 23.64, 23.64)], false); assert.deepEqual(keys(root, 'mc-home').map(b => b.hidden), [true, true, true]); assert.ok(!rows.some(r => r.classList.contains('moved')));
 }));
 
+test('a line’s figure has the room of the longest the line has had, whatever day is pointed at', () => legend((_say, root, _asked, line, _chart, l) => {
+  const data = Float64Array.of(NaN, 0.4, 7, 950, 12_345), row = { ...line('a', 1), lines: [{ ...line('a', 1).lines[0]!, data }] }, value = (): FakeElement => root.querySelector('.mc-value')!, longest = (): number => Math.max(...value().dataset['room']!.split('\n').map(s => s.length));
+  const rooms = [0, 1, 2, 3, 4].map(day => { l.say([row], day, false); assert.ok(value().textContent.length <= longest(), `${value().textContent} has room`); return value().dataset['room']; }); assert.equal(new Set(rooms).size, 1, 'the same on every day');
+  assert.deepEqual(roomOf(data).split('\n'), ['$0.889', '$8.89', '$88.89', '$888.9', '$8,889', '$88,889']); assert.equal(roomOf(Float64Array.of(NaN, 0)), '');
+}));
+
 test('while another coin is on its way the legend says nothing of the one before it', () => legend((say, root, _asked, line, chart) => {
   const said = (): string => ['mc-candle', 'mc-lines', 'mc-note', 'mc-reset'].filter(c => { const e = root.querySelector(`.${c}`)!; return !e.hidden && e.textContent !== ''; }).join(' '), held = chart.days;
   say([line('a', 2)], true); assert.equal(said(), 'mc-candle mc-lines mc-note mc-reset'); chart.days = { ...held, n: 0 }; say([line('a', 2)], true); assert.equal(said(), ''); chart.days = held; say([line('a', 1)], false); assert.equal(said(), 'mc-candle mc-lines mc-note');
@@ -109,7 +115,7 @@ test('on a phone the legend names the day the gauges are read on, then what the 
   // A month's candle of the first ninety days, and the pointer on one of its days.
   legend((_say, root, _asked, _line, chart, l) => {
     onPhone(() => {
-      const days = chart.days, months = { n: 2, grain: 'month', t: Float64Array.from([0, 31 * 864e5]), end: Float64Array.from([31 * 864e5, 59 * 864e5]), o: [100, 200], h: [220, 260], l: [90, 180], c: [200, 250] }, c = chart as unknown as Record<string, unknown>;
+      const days = chart.days, months = { n: 2, grain: 'month', t: Float64Array.from([0, 31 * 864e5]), end: Float64Array.from([31 * 864e5, 59 * 864e5]), o: [100, 200], h: [220, 260], l: [90, 180], c: [200, 250], first: [0, 31], last: [30, 58] }, c = chart as unknown as Record<string, unknown>;
       c['bars'] = () => months; c['closeOn'] = (d: number) => days.c[d]; const said = (cls = 'mc-candle'): string => { const e = root.querySelector(`.${cls}`)!; return e.hidden ? '' : (e.children as FakeElement[]).map(k => k.textContent.trim()).filter(Boolean).join(' · '); };
       l.say([], 3, false); assert.equal(said(), `Jan 4, 1970 · ${macroPrice(103)} · Month${changeText(0.25)}`, 'the day and its own price, not the month\'s name and close'); assert.equal(said('mc-four'), '');
       c['pointer'] = { x: 5, y: 5, region: 'plot' }; c['barUnder'] = () => ({ bars: months, i: 0, x: 5 }); l.say([], 2, false); const bare = (v: number): string => macroPrice(v).slice(1);
@@ -136,3 +142,12 @@ test('on a phone the names lie behind one key, with a mark in each line\'s colou
     });
   } finally { if (had === undefined) delete g['localStorage']; else g['localStorage'] = had; }
 }));
+
+test('of one divided by another the legend says what each of the two stands at, on a phone where it said how far the price is from its high', () => {
+  const two = (first: number, last: number, at: number): unknown[] => [{ name: 'BTC', value: `$49,38${at}`, change: -0.02 }, { name: 'USDT.D', value: `8.${first}${last} %`, change: 0.014 }], plain = (e: FakeElement): string => e.textContent.replaceAll('\u00a0', ' ');
+  legend((say, root, _asked, line, chart, _l, host) => {
+    const note = root.querySelector('.mc-note')!, days = chart.days as { h: Float64Array }; days.h = Float64Array.of(300, 101, 102, 103, 104); say([line('a', 1)], false); assert.equal(plain(note), 'Binance'); assert.match(plain(root.querySelector('.mc-candle')!), /from the high/);
+    host['parts'] = two; say([line('a', 1)], false); const pair2 = root.querySelector('.mc-sides')!; assert.equal(plain(note), 'Binance'); assert.equal(plain(pair2), 'BTC$49,384−2.0 %USDT.D8.44 %+1.4 %'); assert.equal(pair2.hidden, false); assert.equal(root.children.indexOf(pair2), root.children.indexOf(root.querySelector('.mc-lines')!) - 1, 'right under the candle of the pair'); host['asOf'] = () => 'Mar 1, 2020'; say([line('a', 1)], false); assert.match(plain(note), /by then · Binance/);
+  });
+  legend((say, root, _asked, line, chart, _l, host) => onPhone(() => { const days = chart.days as { h: Float64Array }; days.h = Float64Array.of(300, 101, 102, 103, 104); const high = (): string => plain(root.querySelector('.mc-high')!); say([line('a', 1)], false); assert.match(high(), /from the high/); host['parts'] = two; say([line('a', 1)], false); assert.equal(high(), 'BTC$49,384−2.0 %USDT.D8.44 %+1.4 %'); assert.doesNotMatch(plain(root.querySelector('.mc-note')!), /BTC/); }));
+});

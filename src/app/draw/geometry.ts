@@ -14,13 +14,15 @@ export interface Projection {
   readonly taken?: readonly { readonly x0: number; readonly x1: number; readonly y0: number; readonly y1: number }[];
   /** Where words and bells at the plot's right end stop, left of what stands there; the end itself without it. */
   readonly edge?: number;
+  /** A pane under the price whose readings are counted in steps: they can be zero or less, and nothing in it grows. */
+  readonly plain?: boolean;
 }
 
 export interface Pt { x: number; y: number }
 export interface Segment { a: Pt; b: Pt }
 
 /** Whether a projection counts growth up the screen (a log scale): the price halfway up the plot is the middle in growth, not in dollars. */
-export function countsGrowth(pr: Projection): boolean { const a = pr.p(0), b = pr.p(pr.h); return a > 0 && b > 0 && Math.abs(pr.y(Math.sqrt(a * b)) - pr.h / 2) < 0.5 && Math.abs(a - b) > 1e-12; }
+export function countsGrowth(pr: Projection): boolean { if (pr.plain) return false; const a = pr.p(0), b = pr.p(pr.h); return a > 0 && b > 0 && Math.abs(pr.y(Math.sqrt(a * b)) - pr.h / 2) < 0.5 && Math.abs(a - b) > 1e-12; }
 /** Whether a drawing's lines bend here: it was drawn on the other ruler than this projection counts by. */
 const bends = (d: Drawing, pr: Projection): boolean => (d.ruler === 'growth') !== countsGrowth(pr);
 const rulerOf = (d: Drawing): { f: (p: number) => number; g: (v: number) => number } => d.ruler === 'growth' ? { f: Math.log, g: Math.exp } : { f: p => p, g: v => v };
@@ -28,7 +30,7 @@ const rulerOf = (d: Drawing): { f: (p: number) => number; g: (v: number) => numb
 function bent(price: (t: number) => number, t0: number, t1: number, pr: Projection): Pt[] {
   const from = Math.max(t0, pr.t(-60)), to = Math.min(t1, pr.t(pr.w + 60)); if (!(to > from)) return [];
   const n = Math.max(2, Math.min(160, Math.ceil((pr.x(to) - pr.x(from)) / 7)));
-  return Array.from({ length: n + 1 }, (_, i) => { const t = from + (to - from) * i / n, p = price(t); return { x: pr.x(t), y: p > 0 ? pr.y(p) : FAR }; });
+  return Array.from({ length: n + 1 }, (_, i) => { const t = from + (to - from) * i / n, p = price(t); return { x: pr.x(t), y: p > 0 || (pr.plain && Number.isFinite(p)) ? pr.y(p) : FAR }; });
 }
 const joined = (pts: readonly Pt[]): Segment[] => pts.slice(1).map((b, i) => ({ a: pts[i]!, b }));
 
@@ -157,7 +159,7 @@ export const EDGE_MIN = 28;
 export const edgeMinFor = (tol: number): number => Math.max(EDGE_MIN, tol * 4);
 
 /**
- * Where a drawing's handles are: one for each point (a vertical line's halfway down the plot, a level's at its anchor), and a zone has the
+ * Where a drawing's handles are: one for each point (a vertical line's halfway down the plot, a level's at its anchor; a level line's move its ends in time alone), and a zone has the
  * corners it has no point at and the middle of each edge besides: eight in all; one that runs on to the right edge has no right side or right
  * corners: six. A middle stands on the part of its edge that is in view, and only where that part is `minEdge` long (`EDGE_MIN`, longer for a finger).
  */
@@ -171,7 +173,7 @@ export function handlesOf(d: Drawing, pr: Projection, minEdge: number = EDGE_MIN
     const b = positionBox(d, pr), side = b.x0 < 0 && b.x1 > 0 ? Math.min(b.x1, pr.w) / 2 : b.x0;
     return [{ x: b.x0, y: b.entry, t: [0], p: [0] }, { x: side, y: b.stop, t: [], p: [1] }, { x: side, y: b.target, t: [], p: [2] }, { x: b.x1, y: b.entry, t: [1, 2], p: [] }];
   }
-  const own: Handle[] = d.points.map((q, i) => ({ x: pr.x(q.t), y: d.kind === 'vline' ? pr.h / 2 : pr.y(q.p), t: [i], p: d.kind === 'vline' ? [] : [i] }));
+  const own: Handle[] = d.points.map((q, i) => ({ x: pr.x(q.t), y: d.kind === 'vline' ? pr.h / 2 : pr.y(q.p), t: [i], p: d.kind === 'vline' || d.flat ? [] : [i] }));
   if (d.kind !== 'zone') return own;
   const [a, b] = own as [Handle, Handle];
   const left = a.x <= b.x ? 0 : 1, top = a.y <= b.y ? 0 : 1;

@@ -5,6 +5,7 @@ import { closeMenus } from '../menu.ts';
 import { toast } from '../toast.ts';
 import { MACRO_TOUR_KEY, loadRecord, shouldInvite } from '../tour/record.ts';
 import { closePanel } from '../ui.ts';
+import { VIEW_PARAM, address } from './address.ts';
 import { viewKnob, type Knob, type KnobFeel } from './knob.ts';
 import type { MacroDeps, MacroPage } from './page.ts';
 
@@ -29,10 +30,10 @@ export interface SwitchHost extends Omit<MacroDeps, 'leave' | 'knob'> {
   changed(now: ViewName): void;
 }
 /** `CLICK_MS`: what the knob takes to its next stop. The page goes once it has clicked there, so the one is seen to do the other. */
-const MS = 950, TURN_MS = 700, CLICK_MS = 190, PARAM = 'view';
+const MS = 950, TURN_MS = 700, CLICK_MS = 190;
 const still = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** Whether the page's address asks for the Macro view. */
-export const asksForMacro = (search: string): boolean => new URLSearchParams(search).get(PARAM) === 'macro';
+export const asksForMacro = (search: string): boolean => new URLSearchParams(search).get(VIEW_PARAM) === 'macro';
 
 export class ViewSwitch {
   now: ViewName = 'live'; page: MacroPage | null = null;
@@ -44,7 +45,9 @@ export class ViewSwitch {
   #deck: HTMLElement | null = null; readonly #knobs = new Set<Knob<ViewName>>(); #busy = false; #loading: Promise<MacroPage | null> | null = null;
   /** Where every knob stands, and whether that view is still on its way: one made meanwhile (the Macro bar's, the first time) joins the others there. */
   #at: ViewName = 'live'; #coming = false; #wish: { to: ViewName; coin: string | undefined; plain: boolean } | null = null;
-  constructor(private host: SwitchHost) { window.addEventListener('resize', () => { if (this.now === 'macro') requestAnimationFrame(() => this.#lineUp()); }); }
+  constructor(private host: SwitchHost) { window.addEventListener('resize', () => { if (this.now === 'macro') requestAnimationFrame(() => this.#lineUp()); });
+    // The live bar goes on filling in while the history shows: what stood taller for a moment is not kept.
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (this.now === 'macro') this.#lineUp(); }).observe(host.bar); }
 
   /** The switch in a deck of its own, for a full bar, and by itself for a phone's. */
   deck(): HTMLElement { return this.#deck = viewDeck(this.knob()); }
@@ -89,7 +92,8 @@ export class ViewSwitch {
     page.root.style.setProperty('--mc-foot', `${this.host.foot()}px`);
     this.now = 'macro'; this.host.covered(true); if (moves) main.classList.add('mc-shrinking');
     this.#put(true); this.#say(); const ready = page.show(); this.#lineUp(); if (moves) turnOver(page.bar.root, true);
-    if (!moves) { await ready; void page.tour.landed(); return; }
+    // The knob can be turned back while the history is still on its way.
+    if (!moves) { await Promise.race([ready, new Promise(done => window.setTimeout(done, 1200))]); void page.tour.landed(); return; }
     // The live view stays on top while the history loads (a moment, the first time), then shrinks into it.
     await Promise.race([ready, new Promise(done => window.setTimeout(done, 2500))]); if (page.chart.days.n && !this.#wish) this.#turn('macro');
     if (page.chart.days.n && !page.folded) { const start = over(page, from); page.chart.view.t0 = start.t0; page.chart.view.t1 = start.t1; page.begin(MS); await this.#move(page, from); }
@@ -143,10 +147,6 @@ export class ViewSwitch {
 /** The stretch of time the history's chart shows when the live view on it stands exactly where it stands in the window: where the movement begins and ends, so neither end jumps. */
 function over(page: MacroPage, from: LiveWindow): { t0: number; t1: number } { const per = (from.t1 - from.t0) / from.box.width, t0 = from.t0 - (from.box.left - page.chart.root.getBoundingClientRect().left) * per; return { t0, t1: t0 + page.chart.plotW * per }; }
 
-function address(macro: boolean): void {
-  const url = new URL(location.href); if (macro) url.searchParams.set(PARAM, 'macro'); else url.searchParams.delete(PARAM);
-  if (url.href !== location.href) window.history.replaceState(window.history.state, '', url);
-}
 /** The decks of a bar turn over one after another, as the figures of a departure board do; the switch itself stays where it is. */
 function turnOver(bar: HTMLElement, down: boolean): void {
   if (still()) return;

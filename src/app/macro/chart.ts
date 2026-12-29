@@ -12,7 +12,8 @@ import { distToSegment, type Projection } from '../draw/geometry.ts';
 import { downLength, paintDown, textRunsDown } from '../vertical-text.ts';
 import { macMenuClick, macPointer, travelled } from '../heatmap/cell-menu.ts';
 import { DAY, GRAIN_MS, barAt, barsOf, dayAt, emptyDays, type Bars, type Days, type Grain } from './candles.ts';
-import { LOSS, MacroView, PROFIT, Stretch, dragZoom, priceTicks, priceZoom, roomFor, steadyPrice, withRoom, zoomPress, type Prices, type Scale, type ZoomPress } from './scale.ts';
+import { LOSS, MacroView, PROFIT, Stretch, awayTicks, between, dragZoom, nearly, priceTicks, priceZoom, roomFor, steadyPrice, turnPrices, withRoom, zoomPress, type AxisSays, type Fit, type Prices, type Scale, type ZoomPress } from './scale.ts';
+import { wheelAxes, wheelFactor } from '../panes/heat-zoom.ts';
 import { pulledTo } from './pull.ts';
 import type { CostMap, Holders } from './data.ts';
 import { HALVINGS } from './fold.ts';
@@ -22,7 +23,8 @@ import type { OnDay } from './here.ts';
 import { paintLevel, restAt, type Level } from './ahead-paint.ts';
 import { countsOf, isBeyond, rareSide, rarerSide, streakOn, type Streak } from './streaks.ts';
 import type { Asked } from './streak-card.ts';
-import { axisPrice, barWords, changeText, coinsText, dateTicks, dayWords, macroPrice, multipleText, shareText } from './dates.ts';
+import { paintCrossed } from './followed-paint.ts';
+import { awayText, axisPrice, barWords, barePrice, changeText, coinsText, dateTicks, dayWords, macroPrice, mostOf, multipleText, placeDates, shareText } from './dates.ts';
 
 /**
  * The Macro chart: every day of a coin on one canvas, whole or a month at a time, on a scale where equal steps are equal growth. What it draws is
@@ -43,6 +45,12 @@ export interface ChartLine {
   /** Bands over the line, between each of these multiples of it and the next, numbered from the lowest. */
   readonly bands?: readonly number[];
 }
+/** A mark of the chart's own that the pointer is on: the ring where a line's rule was published (`born`), or a stretch along a strip's top or foot, of days its reading was among the highest or the lowest twentieth until then. */
+export interface ChartMark {
+  readonly kind: 'born' | 'high' | 'low'; readonly id: string; readonly name: string; readonly color: string; readonly day: number; readonly x: number; readonly y: number;
+  /** What it read on that day, in words; the share of the days before it was higher than; and whether its rule was not published yet. */
+  readonly said: string; readonly place: number; readonly early: boolean;
+}
 /** What is added to a line's id for what it left in its own place. */
 export const GHOST = '~';
 export interface ChartStrip {
@@ -57,7 +65,11 @@ export interface ChartStrip {
 /** Where a strip stands: its plot from the left edge to `plotW`, the free column beside it (under the coins' column) to `axisX`, and its axis to `w`. */
 export interface StripRoom { readonly top: number; readonly h: number; readonly plotW: number; readonly axisX: number; readonly w: number; readonly view: MacroView; readonly days: Days; readonly p: Palette; readonly narrow: boolean }
 /** A strip that draws itself, on the chart's grid and panel: how tall it stands, its picture, and what follows the pointer over it. */
-export interface StripArt { height(chart: number, narrow: boolean): number; paint(ctx: CanvasRenderingContext2D, r: StripRoom): void; follow(ctx: CanvasRenderingContext2D, r: StripRoom, q: Pointer | null): void; /** The line across it at the pointer's height, where it has one scale there. */ level?(r: StripRoom, q: Pointer): Level | null; /** How high a reading stands on that scale. */ high?(r: StripRoom, v: number): number | null; /** The same without a hand on it, for a picture of the chart in the Design Studio; left out, the picture has no such strip. */ readonly still?: StripArt }
+export interface StripArt { height(chart: number, narrow: boolean): number; paint(ctx: CanvasRenderingContext2D, r: StripRoom): void; follow(ctx: CanvasRenderingContext2D, r: StripRoom, q: Pointer | null): void; /** The line across it at the pointer's height, where it has one scale there. */ level?(r: StripRoom, q: Pointer): Level | null; /** How high a reading stands on that scale. */ high?(r: StripRoom, v: number): number | null; /** That scale by itself, for what a hand draws in the strip, and how far down from the strip's top it goes (all the way where that is left out); null while it has none. */ scale?(r: StripRoom): (Pick<StripScale, 'y' | 'v'> & { readonly h?: number }) | null; /** The same without a hand on it, for a picture of the chart in the Design Studio; left out, the picture has no such strip. */ readonly still?: StripArt }
+/** A strip's scale, both ways and past both its ends: px from the strip's top edge. `log`: equal steps are equal growth. And the readings it is of, by day. */
+export interface StripScale { readonly y: (v: number) => number; readonly v: (y: number) => number; readonly log: boolean; readonly data: Float64Array; readonly marks: readonly number[]; readonly say: (v: number) => string }
+/** A strip as a place to draw in: where it stands, and its days and readings where the plot has days and prices (px from the strip's own corner). */
+export interface Pane { readonly id: string; readonly name: string; readonly top: number; readonly h: number; readonly pr: Projection; readonly scale: StripScale }
 /** The room of a guest on the chart: the plot (`w` by `h`), and where the price axis begins. */
 export interface GuestRoom { readonly w: number; readonly h: number; readonly axisX: number; readonly axisW: number; readonly view: MacroView; readonly days: Days; readonly p: Palette; readonly narrow: boolean }
 /** A part of the chart that can be taken by itself: where it stands (px from the chart's corner), and a panel's name. */
@@ -71,16 +83,22 @@ export interface ChartGuest {
   readonly ahead: number; readonly edge: number;
   /** Days it needs after today at every zoom, and the pixels that stay free after them; and the lowest and highest price it draws between two moments, for the scale to hold them too (`free`: the highest that stands beside the legend, not under it, and needs no room for it). */
   readonly least?: number; readonly spare?: number; reach?(t0: number, t1: number): { readonly lo: number; readonly hi: number; readonly free?: number } | null;
+  /** How many days after today the last mark of its own lies that the whole history is shown with. Shorter stretches make no room for it. */
+  readonly far?: number;
+  /** Where the pointer rests, on something of its own (px from the left): the upright and its date stand there. */
+  readonly rest?: number | null;
+  /** While a hand leads a place of its own about: the start of the last day it can be led to. At the plot's right end the chart goes along until that day is in sight. */
+  readonly last?: number | null;
   /** A price that is to stay in sight for now, wherever the scale stands: it widens as far as that takes, and comes back after it. `clear`: how far below the plot's top it is to stand (px), where words of it would lie under the legend. */
   holds?(): number | null; readonly clear?: number;
   /** A price of its own with a tag on the axis; and what it adds to the date under the pointer. */
   readonly start?: number | null; readonly note?: string;
-  /** Where the pointer is, told before anything that follows it is drawn, the strips included. */
-  heed?(q: Pointer | null): void;
+  /** Where the pointer is, told before anything that follows it is drawn, the strips included, and whether it moves the chart just now, when nothing is told of what it carries along; and whether what it is on is the guest's own, so that nothing is told of what lies under that. */
+  heed?(q: Pointer | null, moving: boolean): void; owns?(): boolean; /** A finger touched something else than the chart. */ untap?(): void;
   behind(ctx: CanvasRenderingContext2D, r: GuestRoom): void;
   over(ctx: CanvasRenderingContext2D, r: GuestRoom): void;
-  /** The pointer goes down, along and up again: whether the first was on something of its own, or a finger's right of today in a strip that it answers. One that went down there stays there. */
-  grab(x: number, y: number, touch: boolean): boolean; pull(x: number, y: number): void; drop(): void; click(x: number, y: number, touch: boolean): boolean; cursor(x: number, y: number): string;
+  /** The pointer goes down, along and up again: whether the first was on something of its own, or a finger's right of today in a strip that it answers. One that went down there stays there. `before`: the place a finger had been held on, or had tapped, and was told of until now. */
+  grab(x: number, y: number, touch: boolean): boolean; pull(x: number, y: number): void; drop(): void; click(x: number, y: number, touch: boolean, before?: { readonly x: number; readonly y: number } | null, more?: boolean): boolean; cursor(x: number, y: number): string;
 }
 /** A day coins that had lain for years moved: how many, and the years they had lain at the least. */
 export interface Bubble { readonly day: number; readonly coins: number }
@@ -94,17 +112,18 @@ export interface ChartHost {
   /** The candles as the page draws them: filled, hollow or bars, in the theme's colours or the person's own. */
   candles(): { kind: CandleKind; ink(up: boolean): BatchInk };
   title(): string;
-  /** The drawings on the chart (their prices' tags for the axis), and what belongs to editing them over it. */
-  paintDrawings(ctx: CanvasRenderingContext2D, pr: Projection): KeyTag[];
+  /** The drawings on the chart, or in the strip `pane` (their levels' tags for the axis), and what belongs to editing them over it all. */
+  paintDrawings(ctx: CanvasRenderingContext2D, pr: Projection, pane?: string): KeyTag[];
   paintEditing(ctx: CanvasRenderingContext2D, pr: Projection): void;
 }
-/** The drawing tools, as the chart hands them the pointer: each says whether the event was theirs. */
+/** The drawing tools, as the chart hands them the pointer over the plot and the strips (px from the chart's corner): each says whether the event was theirs. */
 export interface ChartTools {
   down(x: number, y: number, touch: boolean): boolean; move(x: number, y: number, alt: boolean, touch: boolean): boolean; up(): boolean;
   click(x: number, y: number, alt: boolean, touch: boolean): boolean; cancel(): void; leave(): void; cursor(): string;
+  /** Whether a finger held down aims just now, with the glass beside it. */ aim?(on: boolean): void;
 }
 /** Where the pointer is: over the plot, a strip, the ladder, the price axis or the dates; null when it is off the chart. */
-export interface Pointer { readonly x: number; readonly y: number; readonly region: Region; readonly touch: boolean; readonly alt: boolean }
+export interface Pointer { readonly x: number; readonly y: number; readonly region: Region; readonly touch: boolean; readonly alt: boolean; /** With Ctrl, ⌘ or Shift held: one more beside what was chosen before. */ readonly more?: boolean; /** The mouse has gone from here onto one of the legend's keys: the day stays pointed at, and nothing is asked of the place. */ readonly aside?: boolean }
 export type Region = 'plot' | 'strip' | 'ladder' | 'axis' | 'foot';
 
 export const AXIS_W = 66, SLIM_W = 34, FOOT_H = 22, LADDER_W = 150;
@@ -113,6 +132,8 @@ const NARROW = 560, STRIPE_W = 16, STRIPE_WORDS = 17;
 const FONT = '11px ui-sans-serif, system-ui, sans-serif', BOLD = '600 11px ui-sans-serif, system-ui, sans-serif', SMALL = '10px ui-sans-serif, system-ui, sans-serif';
 /** The shortest and the longest stretch of time on the chart (days). */
 const SPAN_LEAST = 24, SPAN_MOST = 40 * 365;
+/** The room up to a guest's last mark is made where it takes no more than this share of the days shown; and what stays free after it (px). */
+const FAR_MOST = 0.2; export const MARKS_END = 13;
 /** How far over a finger's tip its aim stands (px). */
 const AIM_UP = 56;
 /** How long a mouse rests on a line before its card opens (ms): one that only passes over it opens none. */
@@ -121,6 +142,10 @@ const reducedMotion = (): boolean => typeof matchMedia === 'function' && matchMe
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 /** How far along a movement is at each frame, 0 to 1. Its time runs from its first frame on and no faster than frames come, so a busy computer slows a movement down and never skips it. */
 function journey(ms: number): (now: number) => number { let at = 0, last = NaN; return now => { if (last <= now) at += Math.min(50, now - last); last = now; return clamp(at / ms, 0, 1); }; }
+/** How far a journey is that starts and ends gently. */
+const gently = (s: number): number => s < 0.5 ? 4 * s ** 3 : 1 - (-2 * s + 2) ** 3 / 2;
+/** How fast the chart comes after the wheel (ms), and how little is left of it when it is there (a logarithm). */
+const COMES = 45, THERE = 0.004;
 const BANDS = ['#4c6ef5', '#228be6', '#15aabf', '#12b886', '#40c057', '#a9c22f', '#fab005', '#fd7e14', '#fa5252'];
 
 /** What a strip is at its least (px): one that draws itself needs room for its words. */
@@ -170,6 +195,10 @@ export class MacroChart {
   measure: Measure | null = null;
   /** How far the chart is turned from dollars (0) to multiples of its measure (1). */
   flat = 0;
+  /** What the figures of the price axis say. */
+  says: AxisSays = 'price';
+  /** The price its figures are counted from where they say how far each is from it: the close of the day shown. Null: they are prices, or multiples of a line. */
+  get #now(): number | null { const c = this.days.c[this.days.n - 1]!; return this.says === 'away' && this.flat === 0 && c > 0 ? c : null; }
   /** Whether the prices follow the candles in view; off once a hand has moved them. */
   auto = true;
   /** The course has the chart: it sets the window itself, prices and all, and nothing the visitor drew or left open is on it. */
@@ -201,12 +230,20 @@ export class MacroChart {
   onPrice: (price: number | null, y: number) => void = () => {};
   /** A line over the price rested on, or a stretch beyond the level in a strip: how long the price or the reading had been there by then; null when the pointer leaves it. */
   onAsk: (q: Asked | null) => void = () => {};
+  /** The pointer rests on one of its own marks; `onAsk` with null once it has left that too. */
+  onMark: (q: ChartMark) => void = () => {};
   /** Days lit up while a price is rested on: what is left there of each day's coins, all of it at a loss or in profit now. */
   glow: { readonly on: readonly OnDay[]; readonly loss: boolean } | null = null;
+  /** The price rested on beside the scale: the column of the coins parts there, as if it were the price now. Null: at the close of the day shown. */
+  split: number | null = null;
   /** Lines lit up from outside the chart (the legend's row under the pointer), by id, and the one under the pointer itself. */
   lit: readonly string[] = []; #line: string | null = null;
-  /** A level that stays drawn across a strip without a pointer on it, with a ring on the day it was crossed (-1: the strip has a mark of its own there; followed-view.ts). */
-  held: { readonly id: string; readonly at: number; readonly day: number; readonly color: string } | null = null;
+  /**
+   * A level that stays drawn across a strip without a pointer on it, with a ring on the day it was crossed (-1: the strip has a mark of its own there) and a dot on
+   * each other day it was crossed that way, fainter where no line stands for it (followed-view.ts); `lit`: the day of the one pointed at. And where the dots and the ring are, and the level itself (px).
+   */
+  held: { readonly id: string; readonly at: number; /** The reading of the day itself, where that is another. */ readonly own?: number; readonly day: number; readonly color: string; readonly others: readonly { readonly day: number; readonly on: boolean }[]; lit: number } | null = null;
+  heldAt: readonly { readonly x: number; readonly y: number; readonly day: number }[] = []; heldY = NaN;
   /** What followed the earlier times is on the plot (followed-view.ts): the great turns are not named, whose falls are counted from another day. `days`: it is only the days this time has behind it, the price one strong line among theirs, and the chart's other lines step back. */
   earlier: 'off' | 'on' | 'days' = 'off';
   /** The pointer's rest on what `onAsk` tells of: since when, and whether it has been told; and whether a hand is moving the chart, which asks for nothing. */
@@ -231,12 +268,13 @@ export class MacroChart {
   constructor(private host: ChartHost) {
     this.root.append(this.base, this.over);
     this.#listen();
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => { this.resize(); this.#changedView(); }).observe(this.root);
+    if (typeof ResizeObserver === 'function') { this.#seen = new ResizeObserver(() => { this.resize(); this.#changedView(); }); this.#seen.observe(this.root); }
     sharpens(this.#sharp);
   }
+  #seen: ResizeObserver | null = null; readonly #off = new AbortController();
   readonly #sharp: Sharpened = { resize: () => this.resize(), paint: () => { this.#paint(); this.#paintOver(); } };
   /** Taken off the page for good: no picture draws it any more. */
-  done(): void { unsharpen(this.#sharp); cancelAnimationFrame(this.#frame); cancelAnimationFrame(this.#overFrame); this.#move = null; }
+  done(): void { this.#off.abort(); this.#seen?.disconnect?.(); unsharpen(this.#sharp); cancelAnimationFrame(this.#frame); cancelAnimationFrame(this.#overFrame); this.#move = null; }
 
   // ---- the room --------------------------------------------------------------------------------------------------------------------
 
@@ -301,6 +339,19 @@ export class MacroChart {
     return [{ is: 'price', name: '', x: 0, y: 0, w, h: some ? ph : h }, ...(this.ladderW > 0 && !this.striped ? [{ is: 'cost' as const, name: t('Coins’ cost'), x: this.plotW, y: 0, w: w - this.plotW, h: ph }] : []),
       ...this.strips.map((s, i) => ({ is: 'strip' as const, name: s.name, x: 0, y: this.stripTop(i), w, h: this.stripTall(i) })), ...(some ? [{ is: 'all' as const, name: '', x: 0, y: 0, w, h }] : [])];
   }
+  /** Where a hand can draw: the plot and the strips under it, on a chart in dollars. */
+  #drawable(q: Pointer): boolean { return this.flat === 0 && q.x < this.plotW && (q.region === 'plot' || (q.region === 'strip' && this.paneAt(q.y) !== null)); }
+  readonly #panes = new Map<string, { strips: readonly ChartStrip[]; tall: Readonly<Record<string, number>>; key: string; pane: Pane | null }>();
+  /** A strip as a place to draw in, by its id; null where it is not on the chart, or has no scale yet. */
+  paneOf(id: string): Pane | null {
+    const v = this.view, w = this.plotW, key = `${v.t0}|${v.t1}|${w}|${this.#h}|${this.flat}`, held = this.#panes.get(id); if (held && held.strips === this.strips && held.tall === this.tall && held.key === key) return held.pane;
+    const i = this.flat === 0 && this.days.n ? this.strips.findIndex(s => s.id === id) : -1, s = this.strips[i], own = s?.art?.scale?.(this.#stripRoom(i, this.host.palette())), scale: StripScale | null = !s ? null : !s.art ? this.#scaleOf(s, this.stripTall(i)) : own ? { y: own.y, v: own.v, log: s.log, data: s.data, marks: s.marks, say: s.say } : null;
+    const h = own?.h ?? this.stripTall(i), pane: Pane | null = s && scale ? { id, name: s.name, top: this.stripTop(i), h, scale, pr: { x: q => v.xOf(q, w), y: scale.y, t: x => v.tOf(x, w), p: scale.v, w, h, ...(scale.log ? {} : { plain: true }) } } : null;
+    // One that draws itself says when it has a scale, and that can be any moment: only what is there is kept.
+    if (pane) this.#panes.set(id, { strips: this.strips, tall: this.tall, key, pane }); return pane;
+  }
+  /** The strip at a height of the chart, as a place to draw in. */
+  paneAt(y: number): Pane | null { const s = y < this.#h - FOOT_H ? this.stripAt(y) : null, at = s && this.paneOf(s.id); return at && y < at.top + at.h ? at : null; }
   #guestRoom(p: Palette): GuestRoom { return { w: this.plotW, h: this.plotH, axisX: this.#w - this.axisW, axisW: this.axisW, view: this.view, days: this.days, p, narrow: this.#w < NARROW }; }
   /** The guest, where there is one and the chart shows dollars (turned to multiples there is no price for it to stand at). */
   get #guest(): ChartGuest | null { return this.flat === 0 && this.days.n ? this.guest : null; }
@@ -332,6 +383,8 @@ export class MacroChart {
     if (this.#move && !this.#move.until(now)) this.#move = null;
     for (const [id, g] of this.#glides) { const s = g.clock(now); g.left = (1 - s) ** 3; if (s >= 1) this.#glides.delete(id); }
     this.#paint(); this.#paintOver();
+    // The prices moved under a mouse that rests on their scale: what is told of the one under it moves along.
+    if (this.#priced !== null && !this.#dragging && this.pointer && this.view.pOf(this.pointer.y, this.plotH) !== this.#priced) this.#tellPrice(true);
     if (this.#move || this.#glides.size) this.invalidate(); this.#settle(now);
   }
 
@@ -343,19 +396,19 @@ export class MacroChart {
     const span = n * DAY; return { t0: from - span * 0.012, t1: from + span + this.after(span, 0.05) };
   }
   /** The room left after today where `span` is on the screen: a share of it, and more of it for a guest who has something to say there. */
-  after(span: number, share = 0.06): number { const g = this.guest, least = (g?.least ?? 0) * DAY; return Math.max(span * share, Math.min(g?.ahead ?? 0, span / DAY * 0.14) * DAY, least && least + (span + least) * (g?.spare ?? 0) / this.plotW); }
+  after(span: number, share = 0.06): number { const g = this.guest, least = (g?.least ?? 0) * DAY, far = (g?.far ?? 0) * DAY; return Math.max(span * share, Math.min(g?.ahead ?? 0, span / DAY * 0.14) * DAY, least && least + (span + least) * (g?.spare ?? 0) / this.plotW, far && far <= span * FAR_MOST ? far + (span + far) * MARKS_END / this.plotW : 0); }
   /** What stays free at the plot's right end where a guest's days fill the room after today (px): on a phone the words beside the stripe stand there. */
   get endRoom(): number { return this.striped ? STRIPE_WORDS + 3 : 12; }
   /** Show a stretch of time, moving there over `ms` (the span by equal shares, so a year and sixteen are the same journey apart). */
   go(t0: number, t1: number, ms = 420): void { if (!(t1 > t0)) return;
-    this.auto = true;
+    this.#follow(ms); this.#beyond = null;
     const v = this.view, a0 = v.t0, a1 = v.t1, spanA = Math.max(DAY, a1 - a0), spanB = Math.max(DAY, t1 - t0);
     if (ms <= 0 || reducedMotion() || !(a1 > a0) || document.hidden) { v.t0 = t0; v.t1 = t1; this.#move = null; this.#changedView(); return; }
     const clock = journey(ms), id = ++this.#moving;
     // The place that stands still on the screen while the span changes, so the journey is one zoom and not a slide and a zoom.
     const grow = Math.abs(spanB - spanA) > spanA * 1e-3, still = grow ? (a0 * spanB - t0 * spanA) / (spanB - spanA) : 0;
     this.#move = { id, until: now => {
-      const s = clock(now), e = s < 0.5 ? 4 * s ** 3 : 1 - (-2 * s + 2) ** 3 / 2;
+      const s = clock(now), e = gently(s);
       if (grow) { const span = spanA * (spanB / spanA) ** e, f = (still - a0) / spanA; v.t0 = still - f * span; v.t1 = v.t0 + span; }
       else { v.t0 = a0 + (t0 - a0) * e; v.t1 = a1 + (t1 - a1) * e; }
       if (s >= 1) { v.t0 = t0; v.t1 = t1; }
@@ -366,10 +419,25 @@ export class MacroChart {
     } };
     this.invalidate();
   }
+  /** The newest day stays in view, with days before it, as far back as there are any: the chart moves along no further than it has to. Whether it did. */
+  keepEnd(): boolean {
+    const v = this.view, span = v.t1 - v.t0, end = this.days.from + this.days.n * DAY, last = end + this.after(span) - span; if (!this.days.n) return false;
+    const to = v.t0 < last ? last : Math.min(v.t0, Math.max(end - span * 0.4, this.days.from - span * 0.012)); if (Math.abs(to - v.t0) < 1) return false; this.#move = null; v.t0 = to; v.t1 = to + span; this.#changedView(); return true;
+  }
   /** Whether the window is on its way somewhere. */
   get moving(): boolean { return this.#move !== null; }
+  /**
+   * The legend, whose keys lie over the plot. Its figures are those of the day pointed at, and they decide where its keys stand; so while the mouse is on one of
+   * them the day stays as it was, or the keys would go from under it.
+   */
+  set legend(root: HTMLElement) { this.#legend = root; root.addEventListener('pointerleave', e => { if (this.pointer?.aside && e.relatedTarget !== this.over) this.#gone(); }); }
+  #legend: HTMLElement | null = null;
+  /** The mouse has left. */
+  #gone(): void { this.pointer = null; this.#line = null; this.#edge = -1; this.tools?.leave(); this.#tellPrice(false); this.invalidateOver(); }
   /** A finger's touch leaves its day pointed at: this lets go of it. */
   letGo(): void { this.#unask(); if (this.pointer) { this.#tellPrice(false); this.pointer = null; this.invalidateOver(); } }
+  /** The prices follow the candles again. */
+  follow(): void { this.#stop(); this.#follow(260); this.#changedView(); }
   fit(ms = 420): void { const w = this.whole; this.go(w.t0, w.t1, ms); }
   /** The last `years` up to now. */
   last(years: number, ms = 420): void { const end = this.days.from + this.days.n * DAY, span = years * 365.25 * DAY; this.go(end - span, end + this.after(span), ms); }
@@ -387,7 +455,39 @@ export class MacroChart {
     } };
     this.invalidate();
   }
-  #stop(): void { this.#move = null; if (this.flat !== 0 && this.flat !== 1) { this.flat = Math.round(this.flat); if (!this.flat) this.measure = null; } }
+  #stop(): void { this.#move = this.#turn = null; if (this.flat !== 0 && this.flat !== 1) { this.flat = Math.round(this.flat); if (!this.flat) this.measure = null; } }
+  /** What the wheel was turned by and the chart has yet to do (a logarithm, over 0: out): on which axes, and about what place. */
+  #turn: { left: number; readonly axes: string; x: number; y: number; still: number } | null = null;
+  /**
+   * The wheel, as on the live map: over the plot it zooms time and prices together, by the same factor, about the place pointed at; over the price scale the
+   * prices alone, elsewhere (and with Shift) time alone. The chart comes after it over a few frames, and what it is turned by meanwhile adds up.
+   */
+  #wheel(by: number, axes: readonly ('time' | 'price')[], x: number, y: number, region: Region): void {
+    const key = axes.join(), had = this.#turn?.axes === key ? this.#turn.left : 0; if (!this.#turn || this.#turn.axes !== key) this.#stop(); if (axes.includes('price')) this.#take();
+    const turn = this.#turn = { left: had + by, axes: key, x: clamp(x, 0, this.plotW), y: clamp(y, 0, this.plotH), still: axes.length > 1 ? this.#still(x, y, region) : 0 };
+    // Back out at the window the candles ask for: they lead it again.
+    const out = turn.left > 0, there = (): void => { this.#turn = null; const fit = out && axes.length > 1 ? this.#fitOf(this.bars()) : null; if (fit && nearly(this.view, fit)) this.#follow(180); };
+    if (reducedMotion() || document.hidden) { this.#turned(turn.left, turn); there(); this.#move = null; this.#changedView(); return; }
+    let last = performance.now(); const id = ++this.#moving;
+    this.#move = { id, until: now => {
+      const dt = clamp(now - last, 1, 40), done = Math.abs(turn.left) < THERE, part = done ? turn.left : turn.left * (1 - Math.exp(-dt / COMES)); last = now; turn.left -= part;
+      this.#turned(part, turn); if (done) there(); this.onView(); return !done;
+    } };
+    this.invalidate();
+  }
+  /** What the window showed beyond the whole history before it was turned in; null once it was sent somewhere. */
+  #beyond: { readonly t0: number; readonly t1: number } | null = null;
+  /** A part of it done. */
+  #turned(part: number, { axes, x, y, still }: { readonly axes: string; readonly x: number; readonly y: number; readonly still: number }): void {
+    const v = this.view, by = Math.exp(part); if (axes === 'price') { this.#zoomPrices(by, y); return; }
+    const both = axes !== 'time', was = both ? this.#fitOf(this.bars()) : null, { whole } = this, span = v.t1 - v.t0, a = Math.min(v.t0, whole.t0, this.#beyond?.t0 ?? Infinity), b = Math.max(v.t1, whole.t1, this.#beyond?.t1 ?? -Infinity); if (both && part < 0 && (a < whole.t0 || b > whole.t1)) this.#beyond = { t0: a, t1: b }; v.zoomTime(this.#allowed(by), x, this.plotW); this.#hold();
+    // Out over the plot it ends at the whole history, wherever the pointer is, or at what the window showed beyond it before: more would only press the candles together. More room is had by the days alone.
+    if (both && part > 0) { const over = v.t1 - v.t0 - (b - a); if (over >= 0) { v.t0 = a; v.t1 = b; } else { const by = Math.max(0, a - v.t0) - Math.max(0, v.t1 - b); v.t0 += by; v.t1 += by; } }
+    if (both) turnPrices(v, { by: (v.t1 - v.t0) / span, turned: by, still, height: this.plotH, was, fit: this.#fitOf(this.bars()), top: this.#top });
+  }
+  /** The prices follow the candles again: from where a hand had put them they go there over `ms`, as the days do. */
+  #follow(ms: number): void { this.#from = !this.auto && ms > 0 && !reducedMotion() && !document.hidden ? { prices: this.prices, clock: journey(ms) } : null; this.auto = true; }
+  #from: { readonly prices: Prices; readonly clock: (now: number) => number } | null = null;
   /** The highest price there has been. */
   get #top(): number { let top = 0; for (const p of this.days.h) if (p > top) top = p; return top; }
   #zoomPrices(factor: number, y: number): void { this.#take(); this.view.zoomPrice(priceZoom(this.view, factor, this.#top), y, this.plotH); }
@@ -457,7 +557,7 @@ export class MacroChart {
     ctx.setTransform(r, 0, 0, r, 0, 0); ctx.globalAlpha = 1; ctx.fillStyle = p.bg; ctx.fillRect(0, 0, w, h);
     if (!this.days.n) { ctx.fillStyle = p.muted; ctx.font = FONT; ctx.textAlign = 'center'; ctx.fillText(t('Loading the whole history…'), pw / 2, ph / 2); return; }
     const bars = this.bars(); this.#setPrices(bars);
-    const v = this.view, ticks = dateTicks(v.t0, v.t1, pw), prices = priceTicks(v.p0, v.p1, ph, v.scale);
+    const v = this.view, ticks = dateTicks(v.t0, v.t1, pw), now = this.#now, prices = (now === null ? priceTicks(v.p0, v.p1, ph, v.scale) : awayTicks(v.p0, v.p1, now, ph, v.scale)).filter(q => q <= mostOf() * 1.0001);
     ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, ph); ctx.clip();
     if (this.holders !== 'off' && this.cost) this.#paintHolders(ctx, p, pw, ph);
     if (!this.led) this.#paintBand(ctx, p, pw, ph);
@@ -480,15 +580,11 @@ export class MacroChart {
     const drawn = this.flat === 0 && !this.led ? this.host.paintDrawings(ctx, { ...this.projection, taken: this.#named }) : [];
     ctx.restore();
     this.#paintAxis(ctx, p, prices, drawn);
-    this.strips.forEach((s, i) => this.#paintStrip(ctx, s, i, p, ticks));
+    this.strips.forEach((s, i) => { this.#paintStrip(ctx, s, i, p, ticks); this.#paintDrawn(ctx, s, p); });
     // The dates at the foot, along the whole plot.
     ctx.fillStyle = p.panel; ctx.fillRect(0, h - FOOT_H, w, FOOT_H); ctx.strokeStyle = p.line; line(ctx, 0, h - FOOT_H + 0.5, w, h - FOOT_H + 0.5);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; let right = -Infinity;
-    for (const k of ticks) {
-      ctx.font = k.strong ? BOLD : FONT; ctx.fillStyle = k.strong ? p.text : p.muted; const x = v.xOf(k.t, pw), half = ctx.measureText(k.text).width / 2;
-      if (x - half < 4 || x + half > pw - 4 || x - half < right + 10) continue;
-      ctx.fillText(k.text, x, h - FOOT_H / 2 + 0.5); right = x + half;
-    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const k of placeDates(ticks, t => v.xOf(t, pw), (text, strong) => { ctx.font = strong ? BOLD : FONT; return ctx.measureText(text).width; }, pw)) { ctx.font = k.strong ? BOLD : FONT; ctx.fillStyle = k.strong ? p.text : p.muted; ctx.fillText(k.text, k.x, h - FOOT_H / 2 + 0.5); }
     ctx.textAlign = 'left';
   }
 
@@ -497,10 +593,10 @@ export class MacroChart {
   set prices(to: Prices) { this.#stretch.end(); this.view.p0 = to.p0; this.view.p1 = to.p1; }
   readonly #stretch = new Stretch(); #asked: number | null = null; #let: number | null = null;
   /** A hand moves the prices: they are its own from where they stand, and what is kept beyond them does not pull them back. */
-  #take(): void { this.auto = false; this.#stretch.end(); this.#let = this.#guest?.holds?.() ?? null; }
+  #take(): void { this.auto = false; this.#from = null; this.#stretch.end(); this.#let = this.#guest?.holds?.() ?? null; }
   /** The window of prices for this frame. */
   #setPrices(bars: Bars): void {
-    if (this.led) { this.#stretch.end(); return; } const v = this.view; ({ p0: v.p0, p1: v.p1 } = this.prices); if (this.auto) this.#fitPrices(bars);
+    if (this.led) { this.#stretch.end(); return; } const v = this.view; ({ p0: v.p0, p1: v.p1 } = this.prices); if (this.auto) this.#fitPrices(bars); else this.#from = null;
     const asked = this.#guest?.holds?.() ?? null; if (this.auto || asked !== this.#let) this.#let = null; if (asked === null && !this.#stretch.rest) return;
     const to = this.#stretch.to({ p0: v.p0, p1: v.p1 }, this.#let === null ? asked : null, v.scale, this.plotH, performance.now(), reducedMotion() || document.hidden, this.#guest?.clear); v.p0 = to.p0; v.p1 = to.p1; if (to.moving) this.invalidate();
   }
@@ -510,12 +606,16 @@ export class MacroChart {
     if (asked !== null) { const { up, down } = roomFor(this.prices, asked, this.view.scale, this.plotH, this.#guest?.clear); if (up || down) this.invalidate(); }
   }
 
-  /** The prices that hold the candles in view, with room for the legend above them and for Replay's bar under the lowest one and its label. */
   #fitPrices(bars: Bars): void {
+    const v = this.view, to = this.#fitOf(bars), from = this.#from; if (!to) return; const at = from ? gently(from.clock(performance.now())) : 1; if (at >= 1) this.#from = null; else this.invalidate();
+    ({ p0: v.p0, p1: v.p1 } = from && at < 1 ? between(from.prices, to, 1 - at, v.scale) : to);
+  }
+  /** The prices that hold the candles in view, with room for the legend above them and for Replay's bar under the lowest one and its label. */
+  #fitOf(bars: Bars): Fit | null {
     const v = this.view; let lo = Infinity, hi = -Infinity;
     for (let i = 0; i < bars.n; i++) { if (bars.end[i]! < v.t0) continue; if (bars.t[i]! > v.t1) break; if (bars.l[i]! < lo) lo = bars.l[i]!; if (bars.h[i]! > hi) hi = bars.h[i]!; }
-    const more = this.#guest?.reach?.(v.t0, v.t1); if (more) { lo = Math.min(lo, more.lo); hi = Math.max(hi, more.hi); } if (!(hi > 0) || !(lo > 0)) return;
-    const foot = clamp((this.footRoom + 22) / this.plotH, 0.07, 0.3), fit = withRoom(lo, hi, v.scale, clamp((this.legendBottom + (this.legendRight > this.plotW * 0.7 ? 28 : 10)) / this.plotH, 0.07, 0.34), foot), beside = more?.free ? withRoom(lo, Math.max(hi, more.free), v.scale, 0.07, foot) : fit, { p0, p1 } = beside.p1 > fit.p1 ? beside : fit; v.p0 = p0; v.p1 = p1;
+    const more = this.#guest?.reach?.(v.t0, v.t1); if (more) { lo = Math.min(lo, more.lo); hi = Math.max(hi, more.hi); } if (!(hi > 0) || !(lo > 0)) return null;
+    const foot = clamp((this.footRoom + 22) / this.plotH, 0.07, 0.3), fit = withRoom(lo, hi, v.scale, clamp((this.legendBottom + (this.legendRight > this.plotW * 0.7 ? 28 : 10)) / this.plotH, 0.07, 0.34), foot), beside = more?.free ? withRoom(lo, Math.max(hi, more.free), v.scale, 0.07, foot) : fit; return { ...(beside.p1 > fit.p1 ? beside : fit), lo, hi };
   }
 
   /** Every day's close, none left out: a ring on a day has to lie on the line. */
@@ -620,14 +720,23 @@ export class MacroChart {
     const { s, r, l, day } = at, own = l.read(day), side = rarerSide(countsOf(l.read, () => l.v, n)), v = pressed && l.v === own ? own + (side === 'below' ? 1e-9 : -1e-9) * Math.max(1, Math.abs(own)) : l.v, streak = streakOn(l.read, () => v, side, day, n); if (!streak.now || streak.now.back) return null;
     return { line: null, asked: { id: s.id, at: v, day, name: s.name, color: l.ink ?? s.color, said: l.say(l.read(day)), level: l.say(l.v), streak, days, touch: q.touch, x: q.x, y: r.top + 8, under: false } };
   }
+  #markOf(q: Pointer | null): ChartMark | null {
+    if (!q || this.#guest?.owns?.() || this.#dragging || this.led || this.flat !== 0 || this.tools?.cursor() || q.x >= this.plotW) return null; const { from, n } = this.days, v = this.view, w = this.plotW, near = q.touch ? 12 : 7, at = { x: q.x, y: q.y };
+    const born = (l: { readonly since: number; readonly data: Float64Array }, y: (v: number) => number): boolean => l.since > 0 && l.since < n && Math.hypot(v.xOf(from + (l.since + 0.5) * DAY, w) - q.x, y(l.data[l.since]!) - q.y) < near;
+    if (q.region === 'plot') { const l = this.lines.find(o => !o.ghost && born(o, y => v.yOf(y, this.plotH))); return l ? { kind: 'born', id: l.id, name: this.nameOf(l), color: l.color, day: l.since, said: '', place: NaN, early: false, ...at } : null; }
+    const s = q.region === 'strip' ? this.stripAt(q.y) : null; if (!s || s.art) return null; const i = this.strips.indexOf(s), top = this.stripTop(i), h = this.stripTall(i), y = this.#stripScale(s, top, h), mine = { id: s.id, name: s.name, color: s.color, ...at }; if (y && born(s, y)) return { kind: 'born', day: s.since, said: '', place: NaN, early: false, ...mine };
+    // They are a few pixels at the very edge, off what lies beside them: a press on the lowest reading in view is meant for that, and a finger hits no such thing.
+    const kind = q.touch ? null : q.y < top + 6 ? 'high' : q.y > top + h - 6 ? 'low' : null; if (!kind) return null; const hot = (d: number): boolean => kind === 'high' ? s.place[d]! >= 0.95 : s.place[d]! <= 0.05, mid = Math.floor((v.tOf(q.x, w) - from) / DAY), reach = Math.ceil(2.5 * (v.t1 - v.t0) / DAY / w) + 1;
+    for (let k = 0; k <= reach; k++) for (const day of [mid - k, mid + k]) if (day >= 0 && day < n && hot(day)) return { kind, day, said: s.say(s.data[day]!), place: s.place[day]!, early: day < s.since, ...mine }; return null;
+  }
   /** What a pointer at a place asks about, as its card would say it. */
-  asks(x: number, y: number, touch: boolean): Asked | null { const q = this.pointer; this.pointer = { x, y, region: this.regionAt(x, y, touch), touch, alt: false }; const at = this.#askOf(this.pointer, this.host.palette(), true); this.pointer = q; return at?.asked ?? null; }
+  asks(x: number, y: number, touch: boolean): Asked | null { const q = this.pointer; this.pointer = { x, y, region: this.regionAt(x, y, touch), touch, alt: false }; const at = this.#markOf(this.pointer)?.kind === 'born' ? null : this.#askOf(this.pointer, this.host.palette(), true); this.pointer = q; return at?.asked ?? null; }
   #unask(): void { const { wait, told } = this.#rest; window.clearTimeout(wait); this.#rest = { since: 0, wait: 0, told: false }; this.#askedLine = null; if (told) this.onAsk(null); }
   /** It is told once the pointer has rested on something a moment, and from then on at once for whatever it comes to, until there is nothing under it. */
   #ask(q: Pointer | null, p: Palette): void {
-    const at = this.#askOf(q, p), rest = this.#rest; if (!at) { this.#unask(); return; }
+    const mark = this.#markOf(q), at = mark || this.#guest?.owns?.() ? null : this.#askOf(q, p), rest = this.#rest; if (!at && !mark) { this.#unask(); return; }
     if (!rest.since) { rest.since = performance.now(); rest.wait = window.setTimeout(() => this.invalidateOver(), RESTS + 12); }
-    if (!rest.told && !q!.touch && performance.now() - rest.since < RESTS) return; rest.told = true; this.#askedLine = at.line ? { id: at.line.id, streak: at.asked.streak, day: knownDay(at.line.data, this.day) } : null; this.onAsk(at.asked);
+    if (!rest.told && !q!.touch && performance.now() - rest.since < RESTS) return; rest.told = true; this.#askedLine = at?.line ? { id: at.line.id, streak: at.asked.streak, day: knownDay(at.line.data, this.day) } : null; if (at) this.onAsk(at.asked); else this.onMark(mark!);
   }
 
   /** A line over the price: whole and solid from the day it was published, fainter before it. */
@@ -764,11 +873,17 @@ export class MacroChart {
     const cost = this.cost!, who = this.holders as Holders, v = this.view, end = this.days.from + this.days.n * DAY;
     if (!this.#map || this.#map.cost !== cost || this.#map.who !== who || this.#map.dark !== p.dark) this.#map = { cost, who, dark: p.dark, images: holderImages(cost, who, p.dark) };
     const x0 = v.xOf(cost.time(0) - cost.every / 2, pw), x1 = v.xOf(cost.time(cost.cols - 1) + cost.every / 2, pw), y = (q: number): number => v.yOf(q, ph), right = Math.min(pw + 2, v.xOf(Math.min(end, cost.time(cost.cols - 1) + cost.every / 2), pw));
+    // With the chart cut at a day of the past, the week after it was not known yet: the last one that was goes on until there.
+    const known = cost.columnAt(end), seam = known >= 0 && known < cost.cols - 1 ? Math.min(right, v.xOf(cost.time(known), pw)) : right;
     const closes = this.#closes(pw, ph); if (closes.length < 2 || right <= 0) return;
     for (const [image, edge] of [[this.#map.images.loss, -20], [this.#map.images.profit, ph + 20]] as const) {
       const cut = new Path2D(); cut.moveTo(closes[0]![0], edge); for (const [x, at] of closes) cut.lineTo(x, at); const last = closes[closes.length - 1]!; cut.lineTo(Math.max(last[0], right), last[1]); cut.lineTo(Math.max(last[0], right), edge); cut.closePath();
-      ctx.save(); ctx.globalAlpha = this.tint * this.#hush; ctx.clip(cut); ctx.beginPath(); ctx.rect(-10, -20, right + 10, ph + 40); ctx.clip(); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-      this.#layMap(ctx, image, x0, x1, y, pw, ph); ctx.restore();
+      ctx.save(); ctx.globalAlpha = this.tint * this.#hush; ctx.clip(cut); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      for (const last of seam < right ? [false, true] : [false]) {
+        ctx.save(); ctx.beginPath(); ctx.rect(last ? seam : -10, -20, last ? right - seam : seam + 10, ph + 40); ctx.clip();
+        if (last) this.#layMap(ctx, image, seam, right, y, pw, ph, known, 1); else this.#layMap(ctx, image, x0, x1, y, pw, ph); ctx.restore();
+      }
+      ctx.restore();
     }
   }
   /** The days' closes in view, as drawn, at most one a pixel. */
@@ -777,22 +892,23 @@ export class MacroChart {
     for (let i = a; i < b; i += step) { const q = d.c[i]!; if (q > 0) out.push([v.xOf(d.from + (i + 0.5) * DAY, pw), clamp(v.yOf(q, ph), -1e5, 1e5)]); }
     return out;
   }
-  #layMap(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, x0: number, x1: number, y: (q: number) => number, pw: number, ph: number): void {
+  /** The map's columns, all of them or `cols` from `first` on, between two places across. */
+  #layMap(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, x0: number, x1: number, y: (q: number) => number, pw: number, ph: number, first = 0, cols = this.cost!.cols): void {
     const cost = this.cost!, top = 10 ** (cost.low + (cost.rows - 0.5) / cost.per), foot = 10 ** (cost.low - 0.5 / cost.per);
-    if (this.flat === 0 && this.view.scale === 'log') ctx.drawImage(image, x0, y(top), x1 - x0, y(foot) - y(top));
+    if (this.flat === 0 && this.view.scale === 'log') ctx.drawImage(image, first, 0, cols, cost.rows, x0, y(top), x1 - x0, y(foot) - y(top));
     else if (this.flat === 0) {
       // Dollars evenly spaced: each price step as tall as it is there.
-      const step = 2; for (let r = 0; r < cost.rows; r += step) { const a = y(10 ** (cost.low + (r - 0.5) / cost.per)), b = y(10 ** (cost.low + (r + step - 0.5) / cost.per)); if (a < -2 || b > ph + 2) continue; ctx.drawImage(image, 0, Math.max(0, cost.rows - r - step), cost.cols, step, x0, b, x1 - x0, a - b + 0.5); }
+      const step = 2; for (let r = 0; r < cost.rows; r += step) { const a = y(10 ** (cost.low + (r - 0.5) / cost.per)), b = y(10 ** (cost.low + (r + step - 0.5) / cost.per)); if (a < -2 || b > ph + 2) continue; ctx.drawImage(image, first, Math.max(0, cost.rows - r - step), cols, step, x0, b, x1 - x0, a - b + 0.5); }
     } else {
       // Turned to multiples: each week moves up or down as its measure stood then.
-      const wide = (x1 - x0) / cost.cols; for (let c = 0; c < cost.cols; c++) { const x = x0 + c * wide; if (x > pw || x + wide < 0) continue; const k = this.factor(dayAt(this.days, cost.time(c) - DAY)); if (!Number.isFinite(k)) continue; const a = y(top * k), b = y(foot * k); ctx.drawImage(image, c, 0, 1, cost.rows, x, a, wide + 0.6, b - a); }
+      const wide = (x1 - x0) / cols; for (let c = first; c < first + cols; c++) { const x = x0 + (c - first) * wide; if (x > pw || x + wide < 0) continue; const k = this.factor(dayAt(this.days, cost.time(c) - DAY)); if (!Number.isFinite(k)) continue; const a = y(top * k), b = y(foot * k); ctx.drawImage(image, c, 0, 1, cost.rows, x, a, wide + 0.6, b - a); }
     }
   }
 
-  /** The coins there by what they last cost, on the day pointed at: in profit under the price, at a loss above it. Bars, or on a phone a stripe. */
+  /** The coins there by what they last cost, on the day pointed at: in profit under the price (or the one rested on, `split`), at a loss above it. Bars, or on a phone a stripe. */
   #paintLadder(ctx: CanvasRenderingContext2D, p: Palette): void {
     const w = this.ladderW, cost = this.cost; if (!w || !cost) return;
-    const x0 = this.plotW, ph = this.plotH, v = this.view, day = this.day, at = this.days.from + (day + 1) * DAY, col = cost.columnAt(at), close = this.days.c[day]!;
+    const x0 = this.plotW, ph = this.plotH, v = this.view, day = this.day, at = this.days.from + (day + 1) * DAY, col = cost.columnAt(at), close = this.split ?? this.days.c[day]!;
     ctx.fillStyle = p.panel; ctx.globalAlpha = 1; ctx.fillRect(x0, 0, w, ph); ctx.strokeStyle = p.line; ctx.lineWidth = 1; line(ctx, x0 + 0.5, 0, x0 + 0.5, ph);
     if (col < 0) return;
     const who: Holders = this.holders === 'old' ? 'old' : 'all', coins = cost.column(col, who), least = 3, bins: { y0: number; y1: number; n: number; old: number; p: number; r0: number; r1: number }[] = [];
@@ -819,9 +935,9 @@ export class MacroChart {
         row(top + gap, Math.min(foot, y), true, k); row(Math.max(top + gap, y), foot, false, k);
       });
       ctx.globalAlpha = 1; if (y > 0 && y < ph) { ctx.fillStyle = p.text; ctx.fillRect(x0, Math.round(y) - 0.5, wide + 1, 1.5); } ctx.restore();
-      // A low chart has room for one of the two: the larger share.
-      const lost = t('{share} at a loss', { share: shareText(above / all) }), won = t('{share} in profit', { share: shareText(below / all) }), both = 6 + this.#uprightLong(ctx, lost) + 8 + this.#uprightLong(ctx, won) + 20 <= ph;
-      if (both || above > below) this.#sayUpright(ctx, p, lost, inkOf(true), 6, false); if (both || above <= below) this.#sayUpright(ctx, p, won, inkOf(false), ph - 20, true); return;
+      // Each share begins at the price it is counted from, on its own side of it: at the chart's ends the two read as the shares there. One without room is left out: the other says as much. In a low chart neither may have it, and the larger stands at its own end.
+      const lost = t('{share} at a loss', { share: shareText(above / all) }), won = t('{share} in profit', { share: shareText(below / all) }), up = Math.min(y - 5, ph - 6), down = Math.max(y + 5, 6), over = up - this.#uprightLong(ctx, lost) >= 4, under = down + this.#uprightLong(ctx, won) <= ph - 4;
+      if (over || (!under && above > below)) this.#sayUpright(ctx, p, lost, inkOf(true), over ? up : 4, over); if (under || (!over && above <= below)) this.#sayUpright(ctx, p, won, inkOf(false), under ? down : ph - 4, !under); return;
     }
     for (let i = 0; i < bins.length; i++) {
       const b = bins[i]!, next = bins[i + 1], y1 = b.y1 + 0.5, y0 = next ? Math.max(next.y1 + 0.5, y1 - 9) : y1 - least, tall = Math.max(1, y1 - y0 - (y1 - y0 > 2.5 ? 0.8 : 0)), color = b.p > close ? LOSS : PROFIT, wide = full * b.n / most;
@@ -831,15 +947,15 @@ export class MacroChart {
     }
     ctx.globalAlpha = 1;
     if (y > 0 && y < ph) { ctx.strokeStyle = p.text; ctx.setLineDash([3, 3]); line(ctx, x0, Math.round(y) + 0.5, x0 + w, Math.round(y) + 0.5); ctx.setLineDash([]); }
-    // What it adds up to, over the bars: the share at a loss at the top, in profit at the foot, each on its own side of the price.
+    // What it adds up to, over the bars: the share at a loss at the top, in profit at the foot, where the bars are short, each with the price it is counted from.
     ctx.font = BOLD; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     const say = (text: string, sub: string, yy: number, color: string): void => {
       const wide = Math.max(ctx.measureText(text).width, ctx.measureText(sub).width) + 8; ctx.globalAlpha = 0.86; ctx.fillStyle = p.panel; ctx.fillRect(end - wide - 3, yy - 9, wide, 31); ctx.globalAlpha = 1;
       ctx.fillStyle = color; ctx.font = BOLD; ctx.fillText(text, end - 7, yy); ctx.fillStyle = p.muted; ctx.font = SMALL; ctx.fillText(sub, end - 7, yy + 14); ctx.font = BOLD;
     };
-    const counted = (n: number): string => `${coinsText(n)} BTC`;
-    say(t('{share} at a loss', { share: shareText(above / all) }), counted(above), 14, inkOf(true));
-    say(t('{share} in profit', { share: shareText(below / all) }), counted(below), ph - 28, inkOf(false));
+    const counted = (n: number, over: boolean): string => { const w = { n: `${coinsText(n)} BTC`, price: macroPrice(close) }, long = over ? t('{n} above {price}', w) : t('{n} below {price}', w); ctx.font = SMALL; return ctx.measureText(long).width + 14 <= full ? long : w.n; };
+    say(t('{share} at a loss', { share: shareText(above / all) }), counted(above, true), 14, inkOf(true));
+    say(t('{share} in profit', { share: shareText(below / all) }), counted(below, false), ph - 28, inkOf(false));
     ctx.restore(); ctx.textAlign = 'left';
   }
   /** How long those words are upright, their ground included. */
@@ -854,34 +970,43 @@ export class MacroChart {
   // ---- axis and strips -------------------------------------------------------------------------------------------------------------
 
   #paintAxis(ctx: CanvasRenderingContext2D, p: Palette, ticks: readonly number[], drawn: readonly KeyTag[]): void {
-    const v = this.view, ph = this.plotH, x = this.#w - this.axisW, last = this.days.n - 1, close = this.days.c[last]! * this.factor(last), up = this.days.c[last]! >= this.days.o[last]!;
+    const away = this.#now !== null, v = this.view, ph = this.plotH, x = this.#w - this.axisW, last = this.days.n - 1, close = this.days.c[last]! * this.factor(last), up = this.days.c[last]! >= this.days.o[last]!;
     ctx.fillStyle = p.panel; ctx.fillRect(x, 0, this.axisW, this.#h); ctx.strokeStyle = p.line; ctx.lineWidth = 1; line(ctx, x + 0.5, 0, x + 0.5, this.#h);
-    const yClose = v.yOf(close, ph), here = yClose > -9 && yClose < ph + 9, wishes: KeyTag[] = [...drawn];
+    const yClose = v.yOf(close, ph), here = yClose > -9 && yClose < ph + 9, tag = clamp(yClose, 9, ph - (away ? 23 : 9)), wishes: KeyTag[] = away ? drawn.map(k => ({ ...k, text: this.#axisText(v.pOf(k.y, ph)) })) : [...drawn];
     this.lines.forEach((l, i) => { const y = l.ghost ? null : this.lineY(l); if (y !== null) wishes.push({ key: `line|${l.id}`, y, rank: i, text: this.#axisText(this.#lineNow(l)), older: false, color: l.color }); });
     const start = this.#guest?.start ?? null, at = start === null ? -1 : v.yOf(start, ph); if (at >= 6 && at <= ph - 6) wishes.push({ key: 'start', y: at, rank: 0, text: this.#axisText(start!), older: false, color: p.muted });
-    this.#tags = placeKeyTags(wishes, here ? [{ y0: yClose - 9, y1: yClose + 9 }] : [], ph);
+    this.#tags = placeKeyTags(wishes, here ? [{ y0: tag - 9, y1: tag + (away ? 23 : 9) }] : [], ph);
     ctx.font = FONT; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = p.muted;
-    for (const q of ticks) { const y = v.yOf(q, ph); if (y < 8 || y > ph - 8 || (here && Math.abs(y - yClose) < 15) || this.#tags.some(k => Math.abs(k.y - y) < TAG_H / 2 + 6)) continue; this.#axisFigure(ctx, this.#axisText(q), y); }
+    for (const q of ticks) { const y = v.yOf(q, ph); if (y < 8 || y > ph - (this.auto || this.led ? 8 : this.narrow ? 34 : 28) || (here && y > tag - 15 && y < tag + (away ? 29 : 15)) || this.#tags.some(k => Math.abs(k.y - y) < TAG_H / 2 + 6)) continue; this.#axisFigure(ctx, this.#axisText(q, true), y); }
     paintKeyTags(ctx, this.#tags, x, this.axisW, p, this.slim);
     if (here) {
       const color = this.host.candles().ink(up).body; ctx.save(); ctx.strokeStyle = color; ctx.setLineDash([4, 3]); line(ctx, 0, Math.round(yClose) + 0.5, this.plotW, Math.round(yClose) + 0.5); ctx.restore();
       // On the narrow scale as short as the figures beside it: the stripe left of it stays whole, and the line at the top has the price in full.
-      this.#axisTag(ctx, this.flat === 1 ? multipleText(close / this.unit) : this.slim ? axisPrice(close, true) : macroPrice(close).slice(1), clamp(yClose, 9, ph - 9), 9, color, textOn(color, 1, p));
+      this.#axisTag(ctx, this.flat === 1 ? multipleText(close / this.unit) : this.slim ? axisPrice(close, true) : barePrice(close), tag, 9, color, textOn(color, 1, p));
+      // What the other figures are counted from keeps its price, and is their nought.
+      if (away) this.#axisNote(ctx, this.#axisText(close, true), tag + 16, color, p);
     }
-    // The lamp of the axis: the prices follow the candles, or stand where a hand has put them.
-    ctx.font = SMALL; ctx.fillStyle = p.muted; ctx.textAlign = 'center';
-    if (!this.auto && !this.led) { if (this.slim) ctx.textAlign = 'right'; ctx.fillText(t('Auto off'), this.slim ? this.#w - 3 : x + this.axisW / 2, ph - 8); }
     ctx.textAlign = 'left';
   }
-  #axisText(q: number): string { return this.flat === 1 ? multipleText(q / this.unit) : axisPrice(q, this.slim); }
+  #axisText(q: number, tick = false): string { const now = this.#now; return this.flat === 1 ? multipleText(q / this.unit) : now !== null ? awayText(q / now, this.view.scale === 'log', tick, this.slim) : axisPrice(q, this.slim); }
+  /** The second line of a tag, framed in its colour. */
+  #axisNote(ctx: CanvasRenderingContext2D, text: string, y: number, color: string, p: Palette): void {
+    const x = this.#w - this.axisW; ctx.fillStyle = p.panel; ctx.fillRect(x + 1, y - 7, this.axisW - 1, 14); ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.strokeRect(x + 1.5, y - 7, this.axisW - 2, 13.5);
+    ctx.font = SMALL; ctx.fillStyle = p.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, x + (this.slim ? 5 : 6), y + 0.5, this.axisW - 8);
+  }
   #lineNow(l: ChartLine): number { for (let i = l.data.length - 1; i >= 0; i--) if (Number.isFinite(l.data[i]!)) return l.data[i]! * this.factor(i); return NaN; }
   /** Where a line stands on the axis now, where that is in view. */
   lineY(l: ChartLine): number | null { const y = this.view.yOf(this.#lineNow(l) * this.#glideOf(l.id), this.plotH); return y >= 6 && y <= this.plotH - 6 ? y : null; }
   /** The line whose tag is under a point of the axis. */
   tagAt(y: number): ChartLine | null { const k = this.#tags.find(q => q.key.startsWith('line|') && Math.abs(q.y - y) <= TAG_H / 2 + 1); return k ? this.lines.find(l => `line|${l.id}` === k.key) ?? null : null; }
 
+  readonly #ranges = new WeakMap<Float64Array, { t0: number; t1: number; days: Days; is: [number, number] | null }>();
   /** The lowest and highest reading in view, for a strip's own scale. */
   #range(s: ChartStrip): [number, number] | null {
+    const { t0, t1 } = this.view, { days } = this, held = this.#ranges.get(s.data); if (held && held.t0 === t0 && held.t1 === t1 && held.days === days) return held.is;
+    const is = this.#rangeIn(s); this.#ranges.set(s.data, { t0, t1, days, is }); return is;
+  }
+  #rangeIn(s: ChartStrip): [number, number] | null {
     const v = this.view, { from, n } = this.days, a = clamp(Math.floor((v.t0 - from) / DAY), 0, n), b = clamp(Math.ceil((v.t1 - from) / DAY), 0, n); let lo = Infinity, hi = -Infinity;
     for (let i = a; i < b; i++) { const q = s.data[i]!; if (!Number.isFinite(q) || (s.log && !(q > 0))) continue; if (q < lo) lo = q; if (q > hi) hi = q; }
     if (!(hi >= lo)) return null;
@@ -889,9 +1014,16 @@ export class MacroChart {
     return [lo, hi];
   }
   #stripScale(s: ChartStrip, top: number, h: number): ((q: number) => number) | null {
-    const r = this.#range(s); if (!r) return null;
-    const f = s.log ? Math.log : (x: number): number => x, lo = f(r[0]), hi = f(r[1]), y0 = top + 15, y1 = top + h - 6;
-    return q => y1 - (f(q) - lo) / (hi - lo) * (y1 - y0);
+    const on = this.#scaleOf(s, h); return on && (q => top + on.y(q));
+  }
+  #scaleOf(s: ChartStrip, h: number): StripScale | null {
+    const r = this.#range(s); if (!r) return null; const { log, data, marks, say } = s;
+    const f = log ? Math.log : (x: number): number => x, back = log ? Math.exp : f, lo = f(r[0]), hi = f(r[1]), y0 = 15, y1 = h - 6;
+    return { y: q => y1 - (f(q) - lo) / (hi - lo) * (y1 - y0), v: y => back(lo + (y1 - y) / (y1 - y0) * (hi - lo)), log, data, marks, say };
+  }
+  /** What a hand has drawn in a strip, on the strip's own scale, with its levels on the axis. */
+  #paintDrawn(ctx: CanvasRenderingContext2D, s: ChartStrip, p: Palette): void {
+    const at = this.led ? null : this.paneOf(s.id); if (!at) return; ctx.save(); ctx.translate(0, at.top); const tags = this.host.paintDrawings(ctx, at.pr, s.id); paintKeyTags(ctx, placeKeyTags(tags, [], at.h), this.#w - this.axisW, this.axisW, p, this.slim); ctx.restore();
   }
   #paintStrip(ctx: CanvasRenderingContext2D, s: ChartStrip, i: number, p: Palette, ticks: readonly { t: number; strong: boolean }[]): void {
     const top = this.stripTop(i), h = this.stripTall(i), plot = this.plotW, v = this.view, y = s.art ? null : this.#stripScale(s, top, h);
@@ -943,10 +1075,13 @@ export class MacroChart {
     ctx.restore();
   }
 
-  #paintHeld(ctx: CanvasRenderingContext2D, p: Palette, held: NonNullable<MacroChart['held']>, top: number, h: number, y: number | null | undefined): void {
+  #paintHeld(ctx: CanvasRenderingContext2D, p: Palette, held: NonNullable<MacroChart['held']>, top: number, h: number, y: number | null | undefined, own: number | null | undefined): void {
     if (y === null || y === undefined || !Number.isFinite(y)) return; const pw = this.plotW, at = Math.round(y) + 0.5, on = this.view.xOf(this.days.from + (held.day + 0.5) * DAY, pw);
-    ctx.save(); ctx.beginPath(); ctx.rect(0, top + 2, pw, h - 3); ctx.clip(); ctx.strokeStyle = p.text; ctx.globalAlpha = 0.75; ctx.lineWidth = 1; ctx.setLineDash([6, 4]); line(ctx, 0, at, pw, at);
-    if (held.day >= 0) { ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.fillStyle = p.bg; ctx.strokeStyle = held.color; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(on, at, 4.5, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); } ctx.restore();
+    ctx.save(); ctx.beginPath(); ctx.rect(0, top + 2, pw, h - 3); ctx.clip(); ctx.strokeStyle = p.text; ctx.globalAlpha = 0.75; ctx.lineWidth = 1; ctx.setLineDash([6, 4]); line(ctx, 0, at, pw, at); ctx.setLineDash([]);
+    const others = held.others.map(q => ({ ...q, x: this.view.xOf(this.days.from + (q.day + 0.5) * DAY, pw), y: at })).filter(q => q.x > -4 && q.x < pw + 4); this.heldAt = held.day >= 0 && on > -4 && on < pw + 4 ? [...others, { x: on, y: own ?? at, day: held.day }] : others;
+    // Who asked for it is told what the pointer is on before it is drawn: at a new height once more.
+    if (this.heldY !== at) { this.heldY = at; this.invalidateOver(); } paintCrossed(ctx, others, at, held.color, p.bg, held.lit);
+    if (held.day >= 0) { ctx.globalAlpha = 1; ctx.fillStyle = p.bg; ctx.strokeStyle = held.color; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(on, own ?? at, 4.5, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); } ctx.restore();
   }
 
   #paintOver(): void {
@@ -955,32 +1090,32 @@ export class MacroChart {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.over.width, this.over.height); ctx.setTransform(r, 0, 0, r, 0, 0);
     if (!this.days.n) return;
     const day = this.day; if (day !== this.#pointed) { this.#pointed = day; this.onPoint(day); }
-    this.#paintLadder(ctx, p); const free = this.tools?.cursor() ? null : q; this.#guest?.heed?.(free); this.#heard();
+    this.#paintLadder(ctx, p); const free = this.tools?.cursor() ? null : q; this.#guest?.heed?.(free, this.#dragging); if (this.#guest?.owns?.()) this.#line = null; this.#heard();
     this.strips.forEach((s, i) => {
-      if (s.art) { const r = this.#stripRoom(i, p); ctx.save(); s.art.follow(ctx, r, free); ctx.restore(); if (this.held?.id === s.id) this.#paintHeld(ctx, p, this.held, r.top, r.h, s.art.high?.(r, this.held.at)); return; }
+      if (s.art) { const r = this.#stripRoom(i, p); ctx.save(); s.art.follow(ctx, r, free); ctx.restore(); if (this.held?.id === s.id) this.#paintHeld(ctx, p, this.held, r.top, r.h, s.art.high?.(r, this.held.at), this.held.own === undefined ? null : s.art.high?.(r, this.held.own)); return; }
       const top = this.stripTop(i), y = this.#stripScale(s, top, this.stripTall(i)), known = knownDay(s.data, day), value = s.data[known]!, x = v.xOf(this.days.from + (known + 0.5) * DAY, pw), place = s.place[known]!;
       ctx.font = BOLD; ctx.textBaseline = 'top'; ctx.textAlign = 'left'; const name = s.name, wide = ctx.measureText(name).width, said = Number.isFinite(value) ? s.say(value) : '–', stands = Number.isFinite(place) ? t('higher than {share} of the days before', { share: shareText(place) }) : '';
       const far = 25 + wide + ctx.measureText(said).width, long = stands ? ctx.measureText(stands).width : 0, under = long > 0 && far + 8 + long > pw - (this.keysWide[i] ?? 0), told = long > 0 && !(under && free?.region === 'strip' && this.stripAt(free.y) === s);
       ctx.globalAlpha = 0.8; ctx.fillStyle = p.panel; ctx.fillRect(4, top + 6, far + (told && !under ? long + 10 : 0) - 7, 13); if (told && under) ctx.fillRect(4, top + 19, long + 18, 13); ctx.globalAlpha = 1;
       ctx.fillStyle = s.color; ctx.fillRect(6, top + 9, 7, 7); ctx.fillStyle = p.text; ctx.fillText(name, 17, top + 7); ctx.fillText(said, 25 + wide, top + 7); ctx.font = FONT; ctx.fillStyle = p.muted; if (told) ctx.fillText(stands, under ? 17 : far + 8, top + (under ? 20 : 7));
-      if (this.held?.id === s.id) this.#paintHeld(ctx, p, this.held, top, this.stripTall(i), y?.(this.held.at));
+      if (this.held?.id === s.id) this.#paintHeld(ctx, p, this.held, top, this.stripTall(i), y?.(this.held.at), this.held.own === undefined ? null : y?.(this.held.own));
       if (y && Number.isFinite(value) && x >= 0 && x <= pw) { ctx.fillStyle = p.bg; ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y(value), 3, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); }
     });
     this.#paintEdges(ctx, p);
-    if (this.glow && this.flat === 0) { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, this.plotH); ctx.clip(); this.#paintDiscs(ctx, this.glow.on, this.glow.loss, p, pw, this.plotH, 1.2, true); ctx.restore(); }
-    this.#ask(q, p); this.#paintLit(ctx, p, pw, ph, day);
+    if (this.glow && this.flat === 0) { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, this.striped ? pw - STRIPE_WORDS : pw, this.plotH); ctx.clip(); this.#paintDiscs(ctx, this.glow.on, this.glow.loss, p, pw, this.plotH, 1.2, true); ctx.restore(); }
+    this.#ask(q?.aside ? null : q, p); this.#paintLit(ctx, p, pw, ph, day);
     const guest = this.#guest; if (guest) { ctx.save(); guest.over(ctx, this.#guestRoom(p)); ctx.restore(); }
     if (this.flat === 0 && !this.led && !this.#bare) this.host.paintEditing(ctx, this.projection);
     if (!q || q.region === 'axis') { if (q) this.#paintPriceTag(ctx, q.y, p); return; }
     if (q.region === 'ladder') { ctx.strokeStyle = p.muted; ctx.setLineDash([3, 3]); line(ctx, 0, Math.round(q.y) + 0.5, this.#w - this.axisW, Math.round(q.y) + 0.5); ctx.setLineDash([]); this.#paintPriceTag(ctx, q.y, p); return; }
     if (q.region === 'strip' && q.x >= pw) return;
-    const under = this.barUnder(q.x), x = Math.round(under?.x ?? q.x) + 0.5;
+    const at = guest?.rest ?? q.x, under = this.barUnder(at), x = Math.round(under?.x ?? at) + 0.5;
     ctx.strokeStyle = p.muted; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.globalAlpha = 0.9; line(ctx, x, 0, x, this.#h - FOOT_H);
     if (q.region === 'plot') line(ctx, 0, Math.round(q.y) + 0.5, this.#w - this.axisW, Math.round(q.y) + 0.5);
     ctx.setLineDash([]); ctx.globalAlpha = 1;
-    if (q.region === 'plot') this.#paintPriceTag(ctx, q.y, p); else if (q.region === 'strip' && free) this.#paintLevel(ctx, p, free);
+    if (q.region === 'plot') this.#paintPriceTag(ctx, q.y, p); else if (q.region === 'strip') { if (free) this.#paintLevel(ctx, p, free); else this.#paintHair(ctx, p, q); }
     // On a phone the day itself, as the legend and the gauges there go by it.
-    const text = under && !compactBar() ? barWords(under.bars.t[under.i]!, under.bars.grain) : dayWords(under ? this.days.from + this.day * DAY : v.tOf(q.x, pw)), note = this.#guest?.note ?? ''; ctx.font = BOLD; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const text = under && !compactBar() ? barWords(under.bars.t[under.i]!, under.bars.grain) : dayWords(under ? this.days.from + this.day * DAY : v.tOf(at, pw)), note = this.#guest?.note ?? ''; ctx.font = BOLD; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const told = note ? `${text} · ${note}` : text, w = ctx.measureText(told).width + 12, cx = clamp(x, w / 2, pw - w / 2); ctx.fillStyle = p.text; ctx.fillRect(cx - w / 2, this.#h - FOOT_H + 2, w, FOOT_H - 4); ctx.fillStyle = p.bg; ctx.fillText(told, cx, this.#h - FOOT_H / 2 + 0.5); ctx.textAlign = 'left';
     if (this.#aim) this.#paintLoupe(ctx, p, this.#aim);
   }
@@ -989,6 +1124,11 @@ export class MacroChart {
     const own = this.#levelAt(q, p); if (!own) return;
     const { s, r, l, day } = own, { from, n } = this.days, at = (): number => l.v, c = countsOf(l.read, at, n), side = rarerSide(c), { now } = streakOn(l.read, at, side, day, n), x = (d: number): number => r.view.xOf(from + d * DAY, r.plotW);
     paintLevel(ctx, p, l, { ...c, side, ran: now && !now.back ? [x(now.stretch.from), x(day + 1)] : null }, { ...r, free: !s.art, keys: this.keysWide[this.strips.indexOf(s)] ?? 0 });
+  }
+  /** With a tool in hand, or a drawing under the pointer: a hair at the pointer's height in the strip and the reading there, as over the price. */
+  #paintHair(ctx: CanvasRenderingContext2D, p: Palette, q: Pointer): void {
+    const at = this.paneAt(q.y); if (!at) return; const y = Math.round(q.y) + 0.5; ctx.strokeStyle = p.muted; ctx.lineWidth = 1; ctx.globalAlpha = 0.9; ctx.setLineDash([3, 3]); line(ctx, 0, y, this.#w - this.axisW, y); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    this.#axisTag(ctx, at.scale.say(at.pr.p(q.y - at.top)), clamp(q.y, at.top + 9, at.top + at.h - 8), 8, p.text, p.bg);
   }
   /** The strip under the pointer with its line, and the last day up to the one pointed at that has a reading. */
   #levelAt(q: Pointer, p: Palette): { readonly s: ChartStrip; readonly r: StripRoom; readonly l: Level; readonly day: number } | null {
@@ -1005,20 +1145,27 @@ export class MacroChart {
   }
   #paintPriceTag(ctx: CanvasRenderingContext2D, y: number, p: Palette): void {
     if (y > this.plotH) return;
-    const q = this.view.pOf(y, this.plotH); this.#axisTag(ctx, this.flat === 1 ? multipleText(q / this.unit) : macroPrice(q).slice(1), y, 8, p.text, p.bg);
+    const q = this.view.pOf(y, this.plotH), away = this.#now !== null, at = away ? Math.min(y, this.plotH - 23) : y; this.#axisTag(ctx, this.flat === 1 ? multipleText(q / this.unit) : away ? this.#axisText(q) : barePrice(q), at, 8, p.text, p.bg);
+    if (away) this.#axisNote(ctx, this.slim ? axisPrice(q, true) : barePrice(q), at + 15, p.text, p);
   }
 
   // ---- hands -----------------------------------------------------------------------------------------------------------------------
 
-  /** Where a held finger aims: over its tip, so it covers neither the place nor what the magnet says of it. Null while no finger does. */
+  /** Where a held finger aims: over its tip, so it covers neither the place nor what the magnet says of it; in a strip, which is too low for that, right under it. Null while no finger does. */
   #aim: { x: number; y: number } | null = null;
-  #aimAt(x: number, y: number): void {
-    const q = this.#aim = { x: clamp(x, 0, this.plotW - 1), y: clamp(y - AIM_UP, 0, this.plotH - 1) }; this.pointer = { ...q, region: 'plot', touch: true, alt: false };
-    this.tools?.move(q.x, q.y, false, false); this.invalidateOver();
+  /** `strip`: the one the finger began in, '' over the price; its aim stays in there. */
+  #aimAt(x: number, y: number, strip: string): void {
+    const at = strip ? this.paneOf(strip) : null, top = at ? at.top + 1 : 0, foot = at ? at.top + at.h : this.plotH, q = this.#aim = { x: clamp(x, 0, this.plotW - 1), y: clamp(at ? y : y - AIM_UP, top, foot - 1) }; this.pointer = { ...q, region: at ? 'strip' : 'plot', touch: true, alt: false };
+    this.#aims(true); this.tools?.move(q.x, q.y, false, false); this.invalidateOver();
   }
-  /** What is under the aim, larger, in a glass beside it: the chart and what is drawn over it. On the left where there is room (most hands come from the right), and low enough to leave the magnet's word over the aim free. */
+  /** While a finger aims, what stands about it makes room: the strips' keys, which would cover the magnet's words, and the tools' own. */
+  #aims(on: boolean): void { this.root.classList.toggle('aiming', on); this.tools?.aim?.(on); }
+  /**
+   * What is under the aim, larger, in a glass beside it: the chart and what is drawn over it. On the left where there is room (most hands come from the right), and low enough to leave the magnet's word over the aim free.
+   * For a strip it stands over it, above that word: the finger lies on the place itself, and beside it the glass would lie on the strip's line.
+   */
   #paintLoupe(ctx: CanvasRenderingContext2D, p: Palette, q: { x: number; y: number }): void {
-    const R = 44, near = 2.2, x = q.x + (q.x - 2 * R - 34 >= 0 ? -1 : 1) * (R + 34), y = clamp(q.y + 26, R + 4, this.plotH - R - 4), k = this.base.width / this.#w, half = R / near;
+    const R = 44, near = 2.2, on = this.paneAt(q.y), x = on ? clamp(q.x, R + 4, this.plotW - R - 4) : q.x + (q.x - 2 * R - 34 >= 0 ? -1 : 1) * (R + 34), y = on ? Math.max(R + 4, Math.min(on.top - 8, q.y - 58) - R) : clamp(q.y + 26, R + 4, this.plotH - R - 4), k = this.base.width / this.#w, half = R / near;
     ctx.save(); ctx.beginPath(); ctx.arc(x, y, R, 0, 2 * Math.PI); ctx.clip(); ctx.fillStyle = p.bg; ctx.fillRect(x - R, y - R, 2 * R, 2 * R);
     for (const c of [this.base, this.over]) ctx.drawImage(c, (q.x - half) * k, (q.y - half) * k, 2 * half * k, 2 * half * k, x - R, y - R, 2 * R, 2 * R);
     ctx.restore(); ctx.strokeStyle = p.text; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(x, y, R, 0, 2 * Math.PI); ctx.stroke();
@@ -1029,19 +1176,20 @@ export class MacroChart {
   /** The pointer held in the strip at a height and right of today, however far the hand strays. */
   #within(y: number): void { const q = this.pointer, i = this.strips.findIndex(s => s === this.stripAt(y)); if (!q || i < 0) return; const top = this.stripTop(i), first = this.view.xOf(this.days.from + (this.days.n + 0.5) * DAY, this.plotW); this.pointer = { ...q, region: 'strip', x: Math.min(Math.max(q.x, first), this.plotW - 1), y: clamp(q.y, top + 1, top + this.stripTall(i) - 1) }; }
   #at(e: { clientX: number; clientY: number }): { x: number; y: number } { const b = this.over.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; }
-  #priced = false;
-  #tellPrice(on: boolean): void { const q = this.pointer, at = on && q && this.flat === 0 && this.days.n > 0 && (q.region === 'ladder' || q.region === 'axis') && q.y > 0 && q.y < this.plotH ? q.y : null; if (at === null && !this.#priced) return; this.#priced = at !== null; this.onPrice(at === null ? null : this.view.pOf(at, this.plotH), at ?? 0); }
-  #point(e: PointerEvent): void { const { x, y } = this.#at(e), touch = e.pointerType === 'touch'; this.pointer = { x, y, region: this.regionAt(x, y, touch && !this.tools?.cursor()), touch, alt: e.altKey }; }
+  /** The price told of while the mouse is on its scale. */
+  #priced: number | null = null;
+  #tellPrice(on: boolean): void { const q = this.pointer, at = on && q && this.flat === 0 && this.days.n > 0 && (q.region === 'ladder' || q.region === 'axis') && q.y > 0 && q.y < this.plotH ? q.y : null; if (at === null && this.#priced === null) return; this.#priced = at === null ? null : this.view.pOf(at, this.plotH); this.onPrice(this.#priced, at ?? 0); }
+  #point(e: PointerEvent): void { const { x, y } = this.#at(e), touch = e.pointerType === 'touch'; this.pointer = { x, y, region: this.regionAt(x, y, touch && !this.tools?.cursor()), touch, alt: e.altKey, more: e.ctrlKey || e.metaKey || e.shiftKey }; }
 
   #listen(): void {
     const over = this.over, held = new Map<number, { x: number; y: number }>();
     type Hand = { mode: 'pan' | 'price' | 'time' | 'tool' | 'band' | 'pull' | 'aim' | 'read' | 'guest' | 'edge' | 'none'; region: Region; x: number; y: number; moved: boolean; from: number; line?: ChartLine; by?: number; /** A strip's edge held: which strip, how far off the edge the hand is, and where the strip ends. */ edge?: { id: string; off: number; end: number; share: number } };
-    let hand: Hand | null = null, pinch: { d: number; x: number; span: number; t: number } | null = null, speed = { v: 0, at: 0 }, drew = -Infinity, aiming = 0;
+    let hand: Hand | null = null, pinch: { d: number; x: number; span: number; t: number } | null = null, speed = { v: 0, at: 0 }, drew = -Infinity, aiming = 0, aimsIn = '';
     // The day a finger chose, by a tap or by being held on the chart: it stays shown when the finger is gone, until the next touch.
     let kept: { x: number; y: number } | null = null;
     // The right button (Ctrl and a click on a Mac): dragged it zooms, let go where it was pressed it opens the menu.
     let right: { id: number; region: Region; x: number; y: number; zoom: ZoomPress; moved: boolean } | null = null;
-    const v = this.view, unaim = (): void => { window.clearTimeout(aiming); aiming = 0; this.#aim = null; };
+    const v = this.view, unaim = (): void => { window.clearTimeout(aiming); aiming = 0; if (this.#aim) this.#aims(false); this.#aim = null; };
     over.addEventListener('pointerdown', e => {
       if ((e.button === 2 || macMenuClick(e, macPointer())) && !held.size && !right) {
         this.#stop(); this.#point(e); const { x, y, region } = this.pointer!; right = { id: e.pointerId, region, x, y, moved: false, zoom: zoomPress(v, x, y, this.#still(x, y, region), { time: region !== 'axis' && region !== 'ladder', price: region !== 'strip' && region !== 'foot' }, this.auto) };
@@ -1051,19 +1199,19 @@ export class MacroChart {
       this.#stop(); this.#point(e); const q = this.pointer!; held.set(e.pointerId, { x: q.x, y: q.y }); try { over.setPointerCapture(e.pointerId); } catch { /* gone already */ }
       over.focus({ preventScroll: true });
       if (held.size === 2) {
-        const [a, b] = [...held.values()] as [{ x: number; y: number }, { x: number; y: number }], x = (a.x + b.x) / 2; if (hand?.mode === 'tool') this.tools?.cancel(); else if (hand?.mode === 'guest') this.guest?.drop();
+        const [a, b] = [...held.values()] as [{ x: number; y: number }, { x: number; y: number }], x = (a.x + b.x) / 2; if (hand?.mode === 'tool') this.tools?.cancel(); else if (hand?.mode === 'guest') { this.guest?.drop(); this.#leads = null; } else if (hand?.mode === 'pull' && hand.moved) this.onPull(hand.line!.id, hand.by!, true);
         hand = null; unaim(); this.#dragging = true; this.#tellPrice(false); pinch = { d: Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)), x, span: v.t1 - v.t0, t: v.tOf(x, this.plotW) }; return;
       }
       // Right of today a strip is as low as a finger is wide, and what a finger does there is point: its edges are taken by what is right on them.
       const edge = this.tools?.cursor() ? -1 : this.edgeAt(q.x, q.y, q.touch && !this.#ahead(q.x));
       if (edge >= 0) { const top = this.stripTop(edge); this.#edge = edge; hand = { mode: 'edge', region: q.region, x: q.x, y: q.y, moved: false, from: 0, edge: { id: this.strips[edge]!.id, off: q.y - top, end: top + this.stripTall(edge), share: 0 } }; this.#showCursor(); this.invalidateOver(); return; }
-      const under = q.region === 'axis' ? this.tagAt(q.y) : q.region === 'plot' && !q.touch && !this.tools?.cursor() ? this.lineUnder(q.x, q.y) : null, pull = under?.ghost ? null : under;
-      const mode: Hand['mode'] = !this.tools?.cursor() && this.#guest?.grab(q.x, q.y, q.touch) ? 'guest' : q.region === 'axis' ? (pull ? 'pull' : q.touch && q.y >= this.plotH ? 'none' : 'price') : q.region === 'foot' ? 'time' : q.region === 'ladder' ? 'band' : q.region === 'plot' && this.flat === 0 && this.tools?.down(q.x, q.y, q.touch) ? 'tool' : 'pan';
+      const under = q.region === 'axis' ? this.tagAt(q.y) : q.region === 'plot' && !q.touch && !this.tools?.cursor() && !this.#guest?.owns?.() ? this.lineUnder(q.x, q.y) : null, pull = under?.ghost ? null : under;
+      const mode: Hand['mode'] = !this.tools?.cursor() && this.#guest?.grab(q.x, q.y, q.touch) ? 'guest' : q.region === 'axis' ? (pull ? 'pull' : q.touch && q.y >= this.plotH ? 'none' : 'price') : q.region === 'foot' ? 'time' : q.region === 'ladder' ? 'band' : this.#drawable(q) && this.tools?.down(q.x, q.y, q.touch) ? 'tool' : 'pan';
       hand = { mode, region: q.region, x: q.x, y: q.y, moved: false, from: v.pOf(q.y, this.plotH), ...(pull ? { line: pull, by: pull.by } : {}) }; speed = { v: 0, at: performance.now() };
       // A finger on the coins' column is told of the price there, as a mouse is; one that goes along it pulls out a band.
       if (q.touch && mode === 'band') this.#tellPrice(true);
       // A finger held still with a tool in hand aims; one that moves on moves the chart, one that lifts places the point where it was.
-      if (q.touch && mode === 'pan' && this.tools?.cursor() === 'crosshair') { const h = hand; unaim(); aiming = window.setTimeout(() => { if (hand === h && !h.moved && held.size === 1) { h.mode = 'aim'; h.moved = true; this.#aimAt(h.x, h.y); } }, 240); }
+      if (q.touch && mode === 'pan' && this.tools?.cursor() === 'crosshair' && this.#drawable(q)) { const h = hand; unaim(); aimsIn = q.region === 'strip' ? this.stripAt(q.y)?.id ?? '' : ''; aiming = window.setTimeout(() => { if (hand === h && !h.moved && held.size === 1) { h.mode = 'aim'; h.moved = true; this.#aimAt(h.x, h.y, aimsIn); } }, 240); }
       // Without a tool a finger held still takes hold of the days: it leads through them, as a mouse does, where one that moves at once moves the chart.
       else if (q.touch && mode === 'pan') { const h = hand; unaim(); aiming = window.setTimeout(() => { if (hand === h && !h.moved && held.size === 1) { h.mode = 'read'; h.moved = true; this.invalidateOver(); } }, 240); }
       // What the guest has under a finger shows as soon as it rests there: a second one may still be on its way, to zoom.
@@ -1085,7 +1233,7 @@ export class MacroChart {
       if (hand && was) {
         if (!hand.moved && Math.hypot(q.x - hand.x, q.y - hand.y) < (q.touch ? 8 : 3)) return;
         if (hand.mode === 'edge') { const g = hand.edge!; hand.moved = true; g.share = clamp((g.end - (q.y - g.off)) / this.#h, 0.03, 0.9); this.onTall(g.id, g.share, false); this.invalidate(); return; }
-        if (hand.mode === 'aim') { this.#aimAt(q.x, q.y); return; }
+        if (hand.mode === 'aim') { this.#aimAt(q.x, q.y, aimsIn); return; }
         // A finger that goes up or down in a strip reads it, row by row: nothing moves for it.
         if (!hand.moved && q.touch && hand.mode === 'pan' && hand.region === 'strip' && Math.abs(q.y - hand.y) > Math.abs(q.x - hand.x)) { hand.mode = 'read'; hand.moved = true; }
         if (hand.mode === 'read') { this.invalidateOver(); return; }
@@ -1093,7 +1241,7 @@ export class MacroChart {
         if (!hand.moved && hand.mode === 'pan' && hand.line && Math.abs(q.y - hand.y) > 1.5 * Math.abs(q.x - hand.x)) hand.mode = 'pull';
         hand.moved = this.#dragging = true; this.#tellPrice(false); this.#line = hand.mode === 'pull' ? hand.line!.id : null; const dx = q.x - was.x, dy = q.y - was.y;
         if (hand.mode === 'tool') { this.tools!.move(q.x, q.y, q.alt, q.touch); this.invalidate(); return; }
-        if (hand.mode === 'guest') { this.guest?.pull(q.x, q.y); this.invalidate(); return; }
+        if (hand.mode === 'guest') { this.guest?.pull(q.x, q.y); this.#leads = q.x - hand.x >= 8 ? { x: q.x, y: q.y } : null; this.#along(); this.invalidate(); return; }
         if (hand.mode === 'pan') {
           // A strip has a scale of its own: a hand in one moves through the time alone, never the prices over it.
           v.pan(dx, 0, pw, ph); const prices = hand.region !== 'strip'; if (prices && !this.auto) { this.#take(); v.pan(0, dy, pw, ph); }
@@ -1106,7 +1254,7 @@ export class MacroChart {
         else if (hand.mode === 'pull') { this.onPull(hand.line!.id, pulledTo(v, q.y, ph, { from: hand.from, by: hand.by!, home: hand.line!.home }), false); return; }
         this.#hold(); this.#changedView(); return;
       }
-      if (this.flat === 0 && q.region === 'plot') this.tools?.move(q.x, q.y, q.alt, q.touch); else this.tools?.leave();
+      if (this.#drawable(q)) this.tools?.move(q.x, q.y, q.alt, q.touch); else this.tools?.leave();
       this.#line = q.region === 'plot' && !q.touch && !this.tools?.cursor() ? this.lineUnder(q.x, q.y)?.id ?? null : null;
       this.#edge = q.touch || this.tools?.cursor() ? -1 : this.edgeAt(q.x, q.y); this.#showCursor(); this.#tellPrice(true); this.invalidateOver();
     });
@@ -1121,14 +1269,14 @@ export class MacroChart {
       hand = null; if (!h) { if (e.pointerType === 'touch') this.pointer = null; this.invalidateOver(); return; }
       this.#point(e); const q = this.pointer!, p = v.pOf(clamp(q.y, 0, this.plotH), this.plotH);
       if (h.mode === 'edge') { if (h.moved) this.onTall(h.edge!.id, h.edge!.share, true); else if (!taken) this.onTall(h.edge!.id, null, true); this.#edge = -1; if (q.touch) this.pointer = null; }
-      else if (h.mode === 'guest') { this.guest?.drop(); if (!taken && !h.moved) this.guest?.click(q.x, q.y, q.touch); if (q.touch) this.pointer = null; }
+      else if (h.mode === 'guest') { this.guest?.drop(); this.#leads = null; if (!taken && !h.moved) this.guest?.click(q.x, q.y, q.touch); if (q.touch) this.pointer = null; }
       else if (h.mode === 'aim') { if (!taken && aim && this.tools?.click(aim.x, aim.y, false, true)) drew = performance.now(); this.tools?.leave(); this.pointer = null; }
       else if (h.mode === 'pull' && h.moved) this.onPull(h.line!.id, pulledTo(v, q.y, this.plotH, { from: h.from, by: h.by!, home: h.line!.home }), true);
       else if (taken) { if (h.mode === 'tool') this.tools?.cancel(); }
       else if (h.mode === 'read') kept = { x: q.x, y: q.y };
       else if (h.mode === 'tool' && h.moved) this.tools?.up();
       else if (h.mode === 'band' && h.moved) this.onBand(Math.min(h.from, p), Math.max(h.from, p), true);
-      else if (!h.moved) { if (h.mode === 'tool') this.tools?.up(); const mine = q.region === 'plot' && this.flat === 0 && this.tools?.click(q.x, q.y, q.alt, q.touch); if (mine) drew = performance.now(); else if (this.tools?.cursor() || !this.#guest?.click(q.x, q.y, q.touch)) { const again = q.touch && before && Math.hypot(before.x - q.x, before.y - q.y) < 28 ? before : null; this.onClick(q.x, q.y, q.region, again); if (q.touch && h.mode === 'pan' && !again) kept = { x: q.x, y: q.y }; } }
+      else if (!h.moved) { if (h.mode === 'tool') this.tools?.up(); const mine = this.#drawable(q) && this.tools?.click(q.x, q.y, q.alt, q.touch); if (mine || (!this.tools?.cursor() && this.#guest?.click(q.x, q.y, q.touch, before, q.more))) drew = performance.now(); else { const again = q.touch && before && Math.hypot(before.x - q.x, before.y - q.y) < 28 ? before : null; this.onClick(q.x, q.y, q.region, again); if (q.touch && h.mode === 'pan' && !again) kept = { x: q.x, y: q.y }; } }
       else if (h.mode === 'pan' && Math.abs(speed.v) > 0.25 && performance.now() - speed.at < 60 && !reducedMotion()) this.#fling(speed.v);
       // What a finger was told of a price stays until the next touch, wherever that is.
       if (q.touch && h.mode === 'band') {
@@ -1137,28 +1285,45 @@ export class MacroChart {
       }
       this.invalidate();
     };
+    // What a finger was told of goes when it touches anything else: a menu that opens has nothing lying over it.
+    document.addEventListener('pointerdown', e => { if (e.target === over) return; if (kept) { kept = null; this.letGo(); } this.#guest?.untap?.(); }, { capture: true, passive: true, signal: this.#off.signal });
     over.addEventListener('pointerup', e => end(e, false));
     over.addEventListener('pointercancel', e => end(e, true));
-    over.addEventListener('pointerleave', e => { if (held.size || right || (kept && e.pointerType === 'touch')) return; this.pointer = null; this.#line = null; this.#edge = -1; this.tools?.leave(); this.#tellPrice(false); this.invalidateOver(); });
+    over.addEventListener('pointerleave', e => { if (held.size || right || (kept && e.pointerType === 'touch')) return; const q = this.pointer; this.#gone(); if (q && e.pointerType !== 'touch' && e.relatedTarget && this.#legend?.contains(e.relatedTarget as Node)) { this.#unask(); this.pointer = { ...q, aside: true }; } });
     over.addEventListener('wheel', e => {
-      e.preventDefault(); this.#stop(); const { x, y } = this.#at(e), region = this.regionAt(x, y), unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 200 : 1, dy = clamp(e.deltaY * unit, -240, 240), dx = clamp(e.deltaX * unit, -240, 240);
-      if (Math.abs(dx) > Math.abs(dy) && !e.shiftKey) v.pan(-dx, 0, this.plotW, this.plotH);
-      else if (region === 'axis' || e.shiftKey) this.#zoomPrices(Math.exp((dy || dx) * 0.0016), clamp(y, 0, this.plotH));
-      else v.zoomTime(this.#allowed(Math.exp(dy * 0.0016)), clamp(x, 0, this.plotW), this.plotW);
-      this.#hold(); this.#changedView();
+      e.preventDefault(); const { x, y } = this.#at(e), region = this.regionAt(x, y);
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !e.shiftKey) { this.#stop(); v.pan(-clamp(e.deltaX * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 200 : 1), -240, 240), 0, this.plotW, this.plotH); this.#hold(); this.#changedView(); return; }
+      // With Shift some browsers turn the wheel sideways. The coins' column beside the plot has the prices' scale, as the profile beside the live map has.
+      const by = Math.log(wheelFactor(e.deltaY || e.deltaX, e.deltaMode, this.plotH)); if (by) this.#wheel(by, this.led ? ['time'] : wheelAxes(region === 'plot' ? 'plot' : region === 'axis' || region === 'ladder' ? 'scale' : 'time', e.shiftKey), x, y, region);
     }, { passive: false });
     over.addEventListener('dblclick', e => { const { x, y } = this.#at(e), region = this.regionAt(x, y); if (this.edgeAt(x, y) >= 0 && !this.tools?.cursor()) return;
       // A line that was pulled goes back, by itself, by its tag, or by what it left in its place.
       const mine = region === 'axis' ? this.tagAt(y) : region === 'plot' && !this.tools?.cursor() ? this.lineUnder(x, y) : null; if (mine && (mine.ghost || mine.by !== mine.home)) { this.onHome(mine.id); return; }
-      if (region === 'axis') { this.auto = true; this.#changedView(); } else if (performance.now() - drew > 700 && this.tools?.cursor() !== 'crosshair') this.fit(); });
+      if (region === 'axis') this.follow(); else if (performance.now() - drew > 700 && this.tools?.cursor() !== 'crosshair') this.fit(); });
     over.addEventListener('contextmenu', e => { if (this.#aim || right) { e.preventDefault(); return; } const { x, y } = this.#at(e); this.onMenu(e, this.regionAt(x, y)); });
   }
   /** The colour of a rising or a falling candle's body, as the chart draws it. */
   bodyInk(up: boolean): string { return this.host.candles().ink(up).body; }
   #showCursor(): void {
     const q = this.pointer; if (!q) return;
-    const own = this.tools?.cursor() ? '' : this.#guest?.cursor(q.x, q.y) ?? '', c = this.#edge >= 0 ? 'row-resize' : own ? own : q.region === 'axis' ? (this.tagAt(q.y) ? 'grab' : 'ns-resize') : q.region === 'foot' ? 'ew-resize' : q.region === 'ladder' ? 'row-resize' : (q.region === 'plot' && (this.tools?.cursor() || (this.#line ? (this.#line.endsWith(GHOST) ? 'pointer' : 'grab') : ''))) || 'default';
+    const own = this.tools?.cursor() ? '' : this.#guest?.cursor(q.x, q.y) ?? '', c = this.#edge >= 0 ? 'row-resize' : own ? own : q.region === 'axis' ? (this.tagAt(q.y) ? 'grab' : 'ns-resize') : q.region === 'foot' ? 'ew-resize' : q.region === 'ladder' ? 'row-resize' : (this.#drawable(q) && this.tools?.cursor()) || (q.region === 'plot' && this.#line ? (this.#line.endsWith(GHOST) ? 'pointer' : 'grab') : '') || 'default';
     if (this.over.style.cursor !== c) this.over.style.cursor = c;
+  }
+  /** Where the hand is that leads a place of the guest's to the right, while it does. */
+  #leads: { readonly x: number; readonly y: number } | null = null;
+  /** Led to the plot's right end, the chart goes along under the hand, faster the further out that is, and comes to rest with the last day a place can be led to in sight. Where the days there are would leave the plot, it takes in more days instead. */
+  #along(): void {
+    if (this.#move || !this.#pace()) return; const id = ++this.#moving; let last = performance.now();
+    this.#move = { id, until: now => {
+      const pace = this.#pace(), q = this.#leads; if (!pace || !q) return false; const v = this.view, step = pace * clamp(now - last, 0, 40) * (v.t1 - v.t0) / this.plotW, to = v.t0 + step; last = now;
+      v.t0 = to; v.t1 += step; this.#hold(); v.t1 += to - v.t0; this.guest?.pull(q.x, q.y); this.onView(); return true;
+    } };
+    this.invalidate();
+  }
+  /** How fast it goes along just now (px a millisecond); 0 where the hand is not at the end, or that day is in sight. */
+  #pace(): number {
+    const q = this.#leads, last = this.#guest?.last ?? null, pw = this.plotW; if (!q || last === null) return 0;
+    const out = clamp((q.x - pw + 10) / 45, 0, 1), left = this.view.xOf(last + DAY / 2, pw) - (pw - this.endRoom - 4); return out > 0 && left > 0.5 ? Math.min(0.015 + 0.35 * out * out, 0.02 + left / 600) : 0;
   }
   /** Let go while moving: the chart runs on and comes to rest. */
   #fling(v0: number): void {

@@ -1,7 +1,7 @@
 // What followed the earlier times a price crossed a line (macro/followed.ts): which days count, what is taken from each, and nothing that was not known.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MOST_PATHS, anyOn, countOn, momentOn, momentsOf, overOn, pathsOf, reachOf, swingsOn, type Asking, type Path } from '../src/app/macro/followed.ts';
+import { anyOn, countOn, momentOn, momentsOf, nearestGap, overOn, pathsOf, periodsOf, reachOf, sameTime, swingsOn, type Asking, type Moment, type Path } from '../src/app/macro/followed.ts';
 import { AVERAGE, FELL, PRICE } from '../src/app/macro/followed-figure.ts';
 import { paintDay, paintEnds, type Figure, type Lay } from '../src/app/macro/followed-paint.ts';
 import { BACK } from '../src/app/macro/streaks.ts';
@@ -36,43 +36,53 @@ test('it is over with the first of a month in a row back, and as long as that mo
 });
 
 /** A price that crosses its line at 100 now and then: the reading asked about is the price itself. */
-function asking(close: Float64Array, more: Partial<Asking> = {}): Asking & { n: number } { return { read: i => close[i]!, line: () => 100, close, n: close.length, days: 100, scaled: false, ...more }; }
+function asking(close: Float64Array, more: Partial<Asking> = {}): Asking & { all: Moment[] } { const read = (i: number): number => close[i]!, line = (): number => 100; return { all: momentsOf(read, line, close.length), close, days: 100, scaled: false, over: (day, by) => overOn(read, line, { day, to: close[day]! < 100 ? 'below' : 'above' }, by + 1), ...more }; }
+/** What followed those of them that went the same way as one, before it. */
+const before = (q: Asking & { all: Moment[] }, m: Moment): Path[] => pathsOf(q, q.all.filter(o => o.to === m.to).map(o => o.day), m.day);
 const flat = (p: number, n: number): number[] => Array.from({ length: n }, () => p), price = Float64Array.from([...flat(110, 200), ...flat(90, 40), ...flat(120, 40), ...flat(80, 35), ...flat(160, 100), 90]);
 
 test('each earlier time that went the same way, from its own day and price; its lowest day, and the day it was over', () => {
-  const q = asking(price), all = momentsOf(q.read, q.line, q.n), now = all.at(-1)!; assert.deepEqual(all.map(m => `${m.day} ${m.to}`), ['200 below', '240 above', '280 below', '315 above', '415 below']);
-  const { paths, all: n } = pathsOf(q, all, now); assert.equal(n, 2); assert.deepEqual(paths.map(p => p.day), [200, 280]);
+  const q = asking(price), { all } = q, now = all.at(-1)!; assert.deepEqual(all.map(m => `${m.day} ${m.to}`), ['200 below', '240 above', '280 below', '315 above', '415 below']);
+  const paths = before(q, now); assert.deepEqual(paths.map(p => p.day), [200, 280]); assert.deepEqual(before({ ...q, over: undefined }, now).map(p => p.over), [-1, -1], 'nothing is said to be over where that is not asked');
   assert.deepEqual([0, 39, 40, 79, 80, 100].map(k => paths[0]!.grew[k]), [1, 1, 120 / 90, 120 / 90, 80 / 90, 80 / 90]); assert.equal(paths[0]!.low, 80); assert.equal(paths[0]!.high, 40); assert.equal(paths[0]!.over, 40); assert.equal(paths[0]!.grew.length, 101);
   assert.deepEqual(countOn(paths, 100), { up: 1, down: 1, of: 2 }); assert.deepEqual(countOn(paths, 40), { up: 2, down: 0, of: 2 }); assert.deepEqual(countOn(paths, 0), { up: 0, down: 0, of: 2 }); assert.deepEqual(countOn(paths, 101), { up: 0, down: 0, of: 0 });
 });
 
-test('nothing after the day a time began is shown beside it: an earlier one that is not that old ends there', () => {
-  const q = asking(price), all = momentsOf(q.read, q.line, q.n), [first, , third] = all, { paths } = pathsOf(q, all, third!); assert.deepEqual(paths.map(p => p.day), [first!.day]); assert.equal(paths[0]!.grew.length, third!.day - first!.day + 1);
-  const cut = price.slice(0, third!.day + 1), then = asking(cut); assert.deepEqual(pathsOf(then, momentsOf(then.read, then.line, then.n), third!), pathsOf(q, all, third!), 'the same with the days after it cut off');
-  assert.deepEqual(pathsOf(q, all, first!), { all: 0, paths: [] }); assert.equal(paths[0]!.over, 40, 'the month back had gone by when the next one began'); assert.deepEqual(countOn(paths, 90), { up: 0, down: 0, of: 0 });
+test('days that show the same weeks again are of one period: less than a year apart, and than the days shown, at about the same price', () => {
+  const close = Float64Array.from({ length: 1500 }, (_, i) => i < 500 ? 100 : i < 700 ? 160 : 100), of = (days: number[], span = 730): number[][] => periodsOf(close, days, span);
+  assert.deepEqual(of([10, 60, 374]), [[10, 60, 374]]); assert.deepEqual(of([10, 60, 375]), [[10, 60], [375]], 'a year from the first of them, not from the last'); assert.deepEqual(of([10, 60, 200], 180), [[10, 60], [200]], 'lines that share no day are not the same');
+  assert.deepEqual(of([400, 510, 720]), [[400], [510], [720]], 'the price had gone more than half as far again, and come back'); assert.deepEqual(of([]), []);
+  assert.deepEqual(periodsOf(close, [10, 30, 60], 730, d => d === 30), [[10, 60], [30]], 'one put in by hand stands alone, and does not part the others');
 });
-
-test('laid on a later day of its own, a time shows what came after that day alone: what it had gained before is gone from it', () => {
-  const q = asking(price), all = momentsOf(q.read, q.line, q.n), now = all.at(-1)!, own = pathsOf(q, all, now).paths, late = pathsOf({ ...q, since: 40 }, all, now).paths; assert.deepEqual(late.map(p => p.day), [200, 280]); assert.deepEqual([own[0]!.grew[40], late[0]!.grew[0]], [120 / 90, 1]);
-  for (const [i, p] of late.entries()) for (let d = 0; d <= 60; d++) assert.ok(Math.abs(p.grew[d]! - own[i]!.grew[40 + d]! / own[i]!.grew[40]!) < 1e-12, `${p.day} on day ${d}`); assert.equal(late[0]!.over, 40, 'when it was over is still counted from the day it began'); assert.deepEqual(late.map(p => p.grew.length), [101, 96], 'no further than was known when this one began');
-  // Scaled to today's swings it stays one time on the day it is laid on.
-  for (const p of pathsOf({ ...q, since: 40, scaled: true }, all, now).paths) assert.equal(p.grew[0], 1);
+test('an earlier day is of the same time while it is less than a year back at about the same price, and always while it is less than half a year back', () => {
+  const close = Float64Array.from({ length: 1500 }, (_, i) => i < 1200 ? 100 : i < 1350 ? 160 : 100), at = (day: number, on: number, span = 730): boolean => sameTime(close, day, on, span);
+  assert.ok(at(800, 1100) && !at(735, 1100), 'a year back it is another time'); assert.ok(!at(1020, 1210), 'at another price'); assert.ok(at(1190, 1210), 'but not days before'); assert.ok(at(1150, 1355), 'the price came back to what it was'); assert.ok(!at(800, 1100, 180), 'lines that share no day are not the same');
+});
+/** A reading at 60 with three dips, years apart, to 45, 42 and 44, each for ten days, and then a deeper one that has gone on for forty. */
+const DIPS = Float64Array.from({ length: 2400 }, (_, i) => { const d = [[500, 45], [1100, 42], [1700, 44]].find(([a]) => i >= a! && i < a! + 10); return i >= 2360 ? 38 : (d ? d[1]! : 60) + (i % 2 ? 0.2 : 0); });
+test('where a reading never went so far before, the level goes to where the first few of the earlier periods came nearest, as far as those truly were unusual', () => {
+  const flat = new Float64Array(2400).fill(100), same = (a: number, b: number): boolean => sameTime(flat, a, b, 730), gap = (level: number, r = DIPS) => (i: number): number => r[i]! - level, near = nearestGap(gap(38), 2399, 180, same)!; assert.equal(near.side, 'below'); const level = 38 + near.gap; assert.ok(level > 45 && level < 47, `just past the third lowest: ${level}`);
+  assert.deepEqual(momentsOf(i => DIPS[i]!, () => level, 2400).filter(m => m.to === 'below').map(m => m.day), [500, 1100, 1700, 2360], 'each came there on a day that could be told then');
+  // The other way round, a reading that did go there before, and one that stands on the side it is usually on.
+  const up = DIPS.map(v => 100 - v), high = nearestGap(gap(62, up), 2399, 180, same)!; assert.equal(high.side, 'above'); assert.ok(Math.abs(62 + high.gap - (100 - level)) < 1e-9); assert.equal(nearestGap(gap(47), 2399, 180, same), null, 'it stands beyond the level already, and others did too'); assert.equal(nearestGap(gap(38), 2300, 180, same), null, 'not there on that day'); assert.equal(nearestGap(gap(38), 400, 180, same), null, 'too few days before it');
+  // Only as many as were unusual: a second dip among the usual readings is none.
+  const one = Float64Array.from(DIPS, (v, i) => i >= 1100 && i < 1110 ? 42 : i >= 2360 ? 38 : 60 + 5 * Math.sin(i / 40)), only = 38 + nearestGap(gap(38, one), 2399, 180, same)!.gap; assert.ok(only < 57, `${only}`);
+});
+test('nothing after the day a time began is shown beside it: an earlier one that is not that old ends there', () => {
+  const q = asking(price), [first, , third] = q.all, paths = before(q, third!); assert.deepEqual(paths.map(p => p.day), [first!.day]); assert.equal(paths[0]!.grew.length, third!.day - first!.day + 1);
+  const cut = price.slice(0, third!.day + 1), then = asking(cut); assert.deepEqual(before(then, third!), before(q, third!), 'the same with the days after it cut off');
+  assert.deepEqual(before(q, first!), []); assert.equal(paths[0]!.over, 40, 'the month back had gone by when the next one began'); assert.deepEqual(countOn(paths, 90), { up: 0, down: 0, of: 0 });
 });
 
 test('what a count is held against: any day at all, of those whose price so many days on was known', () => {
   const c = Float64Array.from([1, 2, 3, 2, 2, 5, NaN, 4]); assert.deepEqual(anyOn(c, 0, 7, 1), { up: 3, of: 5 }); assert.deepEqual(anyOn(c, 0, 5, 2), { up: 2, of: 4 }); assert.deepEqual(anyOn(c, 3, 5, 2), { up: 1, of: 1 }); assert.deepEqual(anyOn(c, 3, 4, 2), { up: 0, of: 0 }); assert.deepEqual(anyOn(price, 0, price.length - 1, price.length), { up: 0, of: 0 });
 });
 
-test('of many times the newest are shown and all are counted', () => {
-  const close = Float64Array.from([...flat(110, 200), ...Array.from({ length: 11 }, () => [...flat(90, 35), ...flat(110, 35)]).flat(), 90]), q = asking(close), all = momentsOf(q.read, q.line, q.n), got = pathsOf(q, all, all.at(-1)!);
-  assert.equal(got.all, 11); assert.equal(got.paths.length, MOST_PATHS); assert.deepEqual(got.paths.map(p => p.day), Array.from({ length: MOST_PATHS }, (_, i) => 200 + 70 * (11 - MOST_PATHS + i)));
-});
-
 test('brought to how much the price moves now, a growth keeps its direction and its days, and only its size changes', () => {
   // A year of swings of 4 % a day before the first time, of 1 % before the second.
-  const walk = (days: number, by: number, from: number): number[] => { const out: number[] = []; for (let i = 0; i < days; i++) out.push(from * (i % 2 ? 1 + by : 1)); return out; }, close = Float64Array.from([...walk(400, 0.04, 110), ...walk(60, 0.04, 80), ...walk(500, 0.01, 200), 90]), q = asking(close, { scaled: true }), all = momentsOf(q.read, q.line, q.n), now = all.at(-1)!;
+  const walk = (days: number, by: number, from: number): number[] => { const out: number[] = []; for (let i = 0; i < days; i++) out.push(from * (i % 2 ? 1 + by : 1)); return out; }, close = Float64Array.from([...walk(400, 0.04, 110), ...walk(60, 0.04, 80), ...walk(500, 0.01, 200), 90]), q = asking(close, { scaled: true }), now = q.all.at(-1)!;
   assert.ok(Math.abs(swingsOn(close, 399) - Math.log(1.04)) < 0.001); assert.ok(Math.abs(swingsOn(close, now.day - 1) - Math.log(1.01)) < 0.0005); assert.ok(Number.isNaN(swingsOn(close, 1)));
-  const [as] = pathsOf({ ...q, scaled: false }, all, now).paths, [to] = pathsOf(q, all, now).paths, k = swingsOn(close, now.day) / swingsOn(close, as!.day); assert.ok(k > 0 && k < 1.2, `${k}`);
+  const [as] = before({ ...q, scaled: false }, now), [to] = before(q, now), k = swingsOn(close, now.day) / swingsOn(close, as!.day); assert.ok(k > 0 && k < 1.2, `${k}`);
   for (const d of [1, 30, 60, 100]) assert.ok(Math.abs(Math.log(to!.grew[d]!) - k * Math.log(as!.grew[d]!)) < 1e-9); assert.equal(to!.low, as!.low); assert.equal(to!.over, as!.over); assert.deepEqual(countOn([to!], 100), countOn([as!], 100));
 });
 

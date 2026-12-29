@@ -8,7 +8,7 @@ import { figuresOf, shapesOf } from './book.ts';
 import { evidenceOf, type Evidence } from './evidence.ts';
 import type { KitEnv } from './hook.ts';
 import { least, type Figure } from './tool.ts';
-import { changeText, coins, dayWords, figure, lasted, money, shareText, t, tn, yearlyText } from './words.ts';
+import { changeText, coins, dayWords, figure, lasted, money, shareText, t, tc, tn, yearlyText } from './words.ts';
 
 /**
  * Every drawing in the toolbox's terms, the page's own kinds (a level, a trend line, a box …) beside the tools: a place on the chart to start from,
@@ -23,6 +23,7 @@ export function pointsFor(e: Entry, env: KitEnv, t0: number, t1: number): Anchor
   const d = env.days; if (e.tool) return placeFor(e.tool, env, t0, t1); if (!d) return null;
   if (e.kind === 'level' || e.kind === 'vline') return placeFor({ auto: 'point', points: 1 }, env, t0, t1);
   const pairs = twoAndTwo(env, t0, t1), high = pairs?.slice(0, 2), low = pairs?.slice(2, 4), best = high && low && high.length === 2 && low.length === 2 ? offBy(d, low[0]!, low[1]!) <= offBy(d, high[0]!, high[1]!) ? low : high : null;
+  if (e.preset.flat) { const q = lastTurns(env, t0, t1, 1)?.[0], v = inView(env, t0, t1), t = q && d.from + (q.day + 0.5) * DAY, end = v && d.from + (v.b + 0.5) * DAY; return q && t && end && end > t ? [{ t, p: q.p }, { t: end, p: q.p }] : null; }
   if (e.kind === 'trend') return best;
   if (e.kind === 'channel') {
     if (!best) return null; const [a, b] = best as [Anchor, Anchor], k = Math.log(b.p / a.p) / (b.t - a.t), side = best === low ? 1 : -1, v = inView(env, t0, t1); if (!v) return null; let far: Anchor | null = null, most = 0;
@@ -60,6 +61,26 @@ function stays(days: Days, lo: number, hi: number, from = 0): { days: number; vi
   let n = 0, visits = 0, last = -99; for (let i = from; i < days.n; i++) { const c = days.c[i]!; if (c < lo || c > hi) continue; n++; if (i - last > 10) visits++; last = i; } return { days: n, visits };
 }
 
+/**
+ * The figures of a drawing in a pane under the price, whose readings by day are `data` from the day `from` on and said by `say`: where it runs from
+ * and to, and for a level how the readings stood to it. What a tool says of its own is about prices and their growth, and is left out.
+ */
+export function paneCard(d: Drawing, pr: Projection, data: Float64Array, from: number, say: (v: number) => string): Figure[] {
+  const [a, b] = d.points, out: Figure[] = []; if (!a) return out; let last = data.length - 1; while (last >= 0 && !Number.isFinite(data[last]!)) last--;
+  if (d.kind === 'level' || d.flat) {
+    // A level line is asked of the days it runs over alone.
+    const [i0, i1] = d.flat && b ? [Math.max(0, Math.floor((Math.min(a.t, b.t) - from) / DAY)), Math.min(last, Math.floor((Math.max(a.t, b.t) - from) / DAY))] : [0, last];
+    let above = 0, of = 0, crossed = 0, was: boolean | null = null; for (let i = i0; i <= i1; i++) { const v = data[i]!; if (!Number.isFinite(v)) continue; const over = v > a.p; of++; if (over) above++; if (was !== null && over !== was) crossed++; was = over; }
+    out.push(figure(t('Level'), say(a.p))); if (of) out.push(figure(t('Above it'), t('{share} of the days', { share: shareText(above / of) })), figure(t('Crossed'), tn(crossed, '{n} time', '{n} times'))); if (d.flat && b) out.push(figure(tc('Time', 'how long'), lasted(Math.abs(b.t - a.t) / DAY))); return out;
+  }
+  const on = (t: number): number => data[Math.floor((t - from) / DAY)] ?? NaN; if (d.kind === 'vline') { const v = on(a.t); return Number.isFinite(v) ? [figure(dayWords(a.t), say(v))] : out; }
+  if (!b) return [figure(dayWords(a.t), say(a.p))];
+  const steps = pr.plain === true, e = d.points.length > 2 && d.kind === 'kit' ? d.points[d.points.length - 1]! : b, [s, z] = a.t <= e.t ? [a, e] : [e, a], days = (z.t - s.t) / DAY;
+  out.push(figure(tc('From', 'where it starts'), `${say(s.p)} · ${dayWords(s.t)}`), figure(t('To'), `${say(z.p)} · ${dayWords(z.t)}`), figure(t('Change'), steps ? `${z.p < s.p ? '−' : '+'}${say(Math.abs(z.p - s.p))}` : changeText(z.p / s.p - 1)), figure(tc('Time', 'how long'), lasted(days)));
+  if (d.kind === 'trend' && days > 0 && last >= 0) { const end = from + (last + 0.5) * DAY, k = d.ruler === 'growth' ? Math.log(z.p / s.p) / (z.t - s.t) : (z.p - s.p) / (z.t - s.t), at = d.ruler === 'growth' ? s.p * Math.exp(k * (end - s.t)) : s.p + k * (end - s.t); if (steps || at > 0) out.push(figure(d.extendRight || z.t >= end ? t('Line today') : t('If extended to today'), say(at))); }
+  return out;
+}
+
 /** The figures of a drawing's card. */
 export function cardOf(d: Drawing, pr: Projection, env: KitEnv): Figure[] {
   if (d.kind === 'kit') return figuresOf(d, pr, env);
@@ -71,6 +92,9 @@ export function cardOf(d: Drawing, pr: Projection, env: KitEnv): Figure[] {
     if (first >= 0) out.push(figure(t('Closed above it since'), t('{share} of the days', { share: shareText(above / (days.n - first)) })), figure(t('Crossed'), tn(crossed, '{n} time', '{n} times'))); weigh(p * 0.99, p * 1.01, t('Coins last moved within 1 % of it'));
   } else if (d.kind === 'zone' && b) {
     const lo = Math.min(a.p, b.p), hi = Math.max(a.p, b.p), s = stays(days, lo, hi); out.push(figure(t('Between'), `${money(lo)} – ${money(hi)}`), figure(t('Height'), changeText(hi / lo - 1)), figure(t('Closed inside it'), `${tn(s.days, '{n} day', '{n} days')}, ${tn(s.visits, '{n} visit', '{n} visits')}`)); weigh(lo, hi, t('Coins last moved inside it'));
+  } else if (d.flat && b) {
+    const [s, e] = a.t <= b.t ? [a, b] : [b, a], p = a.p, i0 = Math.max(0, dayAt(days, s.t)), i1 = Math.min(days.n - 1, dayAt(days, e.t)); let above = 0, crossed = 0; for (let i = i0; i <= i1; i++) { if (days.c[i]! > p) above++; if (i > i0 && days.c[i]! > p !== days.c[i - 1]! > p) crossed++; }
+    out.push(figure(t('From the current price'), changeText(p / now - 1)), figure(tc('Time', 'how long'), lasted((e.t - s.t) / DAY))); if (i1 >= i0) out.push(figure(t('Above it'), t('{share} of the days', { share: shareText(above / (i1 - i0 + 1)) })), figure(t('Crossed'), tn(crossed, '{n} time', '{n} times')));
   } else if (d.kind === 'trend' && b) {
     const [s, e] = a.t <= b.t ? [a, b] : [b, a]; if (s.t === e.t) return out; const growth = d.ruler === 'growth', k = growth ? Math.log(e.p / s.p) / (e.t - s.t) : (e.p - s.p) / (e.t - s.t), at = growth ? s.p * Math.exp(k * (end - s.t)) : s.p + k * (end - s.t);
     out.push(growth ? figure(t('Growth'), yearlyText(Math.log(e.p / s.p), e.t - s.t)) : figure(t('Pace'), t('{usd} a day', { usd: `${k < 0 ? '−' : '+'}${money(Math.abs(k) * DAY)}` })), figure(t('Between its points'), `${changeText(e.p / s.p - 1)}, ${lasted((e.t - s.t) / DAY)}`));

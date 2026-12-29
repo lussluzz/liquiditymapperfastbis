@@ -119,10 +119,47 @@ html[data-bar="compact"] .mc-swipe > :is(.mc-compass, .mc-horizon) > .mc-dial { 
    live view's bar has it: on an upright phone in the second row before the last key, which is there the same 44 px wide (mobile.css .tb-time);
    where the live bar is one row, in the first, moved along to the very place (switch.ts #lineUp). */
 html[data-bar="compact"] .mc-bar .mc-rows { display: grid; grid-template: "coin spans views . pen ends" 46px "swipe swipe swipe swipe swipe swipe" 44px / auto minmax(0, 320px) auto minmax(0, 1fr) 44px auto; gap: 0 8px; align-items: center; padding: 0 10px; }
-/* The coin: the phone's own list, unseen, over a key like the live view's. As wide for every coin, so that no other key moves when one is chosen. */
+/* The coin's key, like the live view's. As wide for every coin, so that no other key moves when one is chosen; a pair's name is set smaller for that. */
 html[data-bar="compact"] .mc-rows > .mc-coin { grid-area: coin; position: relative; display: grid; min-width: 76px; }
-html[data-bar="compact"] .mc-coin > select { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; font-size: 16px; opacity: 0; }
-html[data-bar="compact"] .mc-coin > select:focus-visible + .coin-btn { outline: 2px solid var(--ui); outline-offset: 2px; }
+html[data-bar="compact"] .mc-coin > .mc-two { letter-spacing: -.02em; font-size: 11.5px; }
+html[data-bar="compact"] .mc-coin > .mc-long { letter-spacing: -.04em; font-size: 10px; }
+/* The longest stand in two lines, broken at the stroke. */
+html[data-bar="compact"] .mc-coin > .mc-longest { max-width: 95px; white-space: normal; line-height: 1.2; text-align: left; }
+/* The window of coins: its keys in even columns, the pair on the chart large over them. */
+.mc-picks { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px 4px; margin: 3px 0 5px; }
+.mc-picks > button { height: 22px; padding-inline: 2px; white-space: nowrap; }
+.mc-picks.mc-made { grid-template-columns: repeat(4, 1fr); }
+/* One's own last pairs, under the four that stay where they are. */
+.mc-yours { display: flex; align-items: center; gap: 4px; margin: -1px 0 5px; }
+.mc-yours > span { flex: none; padding-right: 4px; font-size: 11px; color: var(--muted); }
+.mc-yours > button { height: 22px; padding-inline: 8px; white-space: nowrap; }
+/* The market's three sums on one row, its shares on the next. */
+.mc-picks.mc-market { grid-template-columns: repeat(12, 1fr); }
+.mc-market > button { grid-column: span 3; }
+.mc-market > :nth-child(-n+3), .mc-market.mc-shares-3 > button { grid-column: span 4; }
+/* What divides: as wide as its name is long. */
+.mc-picks.mc-by-row { display: flex; }
+.mc-by-row > button { flex: 1 1 auto; padding-inline: 5px; }
+.mc-made > .long { font-size: 12px; }
+.mc-picks > .mc-not, .mc-counts > .mc-not:not(.on) { opacity: .38; cursor: default; }
+.mc-pair ~ h4, .mc-headed > h4 { margin: 5px 0 0; }
+.mc-pair ~ h4 + .mc-picks, .mc-headed + .mc-picks { margin-top: 5px; }
+/* What the coins count by stands at the end of their heading, over the same line. */
+.mc-headed { position: relative; }
+.mc-headed > h4 { padding-top: 5px; }
+.mc-counts { position: absolute; right: 0; bottom: 4px; }
+.mc-counts button { height: 20px; padding: 0 9px; font-size: 11px; }
+.mc-ruled { border-top: 1px solid var(--line); margin-bottom: 6px; }
+html[data-bar="compact"] .mc-picks { row-gap: 4px; }
+html[data-bar="compact"] .panel :is(.mc-picks, .mc-yours) > button[type] { height: 34px; min-height: 34px; }
+html[data-bar="compact"] .panel .mc-counts > button[type] { height: 32px; min-height: 32px; font-size: 12px; }
+html[data-bar="compact"] .mc-headed:has(.mc-counts) > h4 { padding-top: 22px; }
+.mc-begins { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+.mc-pair { display: flex; align-items: baseline; gap: 7px; font-size: 20px; }
+.mc-pair > span { color: var(--muted); }
+.mc-pair > small { font-size: 12px; color: var(--muted); }
+.mc-pair > button { margin-left: auto; align-self: center; font-size: 12px; }
+html[data-bar="compact"] .mc-pair > button { font-size: 14px; }
 /* The spans, and at the row's end the rest and Plus: places of the grid on a wide bar, one box on an upright phone, whose second row has columns of its own. */
 html[data-bar="compact"] .mc-head { display: contents; }
 html[data-bar="compact"] .mc-head > .seg { grid-area: spans; display: flex; min-width: 0; }
@@ -172,6 +209,8 @@ html[data-bar="compact"] .mc-bar .mc-swipe > .mc-lamps { height: 38px; padding: 
 .mc-namekey::after { content: ""; position: absolute; inset: -7px -8px -8px; } .mc-namekey[aria-expanded="true"]::after { bottom: -1px; }
 .mc-legend.folded :is(.mc-lines, .mc-hz.calm) { display: none; }
 .mc-part { display: inline-flex; gap: 4px; align-items: baseline; }
+/* The two of a pair, each with how far it went in the candle of the line above. */
+.mc-sides { display: flex; flex-wrap: wrap; gap: 0 14px; align-self: flex-start; padding: 0 4px 0 2px; background: color-mix(in srgb, var(--bg) 72%, transparent); }
 .mc-part i { font-style: normal; color: var(--muted); }
 .mc-part b { font-weight: 600; }
 .mc-part.up b { color: var(--candle-up); } .mc-part.down b { color: var(--candle-down); }
@@ -189,7 +228,8 @@ html[data-bar="compact"] .mc-bar .mc-swipe > .mc-lamps { height: 38px; padding: 
 .mc-reset { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; min-height: 0; height: 20px; margin-top: 2px; padding: 0 7px 0 5px; font-size: 11px; font-weight: 600; }
 .mc-reset[hidden], .mc-home[hidden] { display: none; }
 .mc-reset::before { content: ""; align-self: stretch; width: 11px; background: currentColor; -webkit-mask: var(--lone-back-11) center / 100% 100% no-repeat; mask: var(--lone-back-11) center / 100% 100% no-repeat; }
-.mc-value { font-weight: 600; }
+/* As wide as the longest figure its line has had (legend.ts `roomOf`). */
+.mc-value { display: inline-grid; font-weight: 600; } .mc-value::after { content: attr(data-room); height: 0; overflow: hidden; white-space: pre; visibility: hidden; }
 :is(.mc-line, .mc-hz) > .mc-tools { position: static; }
 /* Horizon's row: its two ranges and their middle for a mark, then what it says; pointed at right of today, the prices of that day. */
 .mc-hz { align-self: flex-start; } .mc-hz[hidden], .mc-hz > [hidden] { display: none; }
@@ -226,7 +266,28 @@ html[data-bar="compact"] .mc-legend .mc-reset { height: 26px; }
 @media (max-height: 520px) { html[data-bar="compact"] .mc-lines { flex-flow: row wrap; gap: 2px 8px; } }
 .mc-striptools { position: absolute; inset: 0; pointer-events: none; }
 .mc-striptools > span { position: absolute; pointer-events: auto; }
+.aiming .mc-striptools { visibility: hidden; }
 .mc-tall { --lone: var(--lone-tall-11); }
+
+/* The price axis' keys: its scale and what its figures say in the free corner under it, and at its foot the way back to prices that follow the candles. */
+.mc-axis { position: absolute; right: 0; top: 0; bottom: 0; pointer-events: none; font-variant-numeric: tabular-nums; }
+.mc-axis[hidden], .mc-axis > [hidden] { display: none; }
+.mc-axis-foot { position: absolute; left: 1px; right: 0; bottom: 0; height: calc(var(--foot) - 1px); display: flex; gap: 1px; }
+.mc-axis button { pointer-events: auto; min-height: 0; min-width: 0; padding: 0; font-size: 10.5px; font-weight: 600; line-height: 1; }
+.mc-axis button::before { content: none; }
+/* Part of the axis, whatever a theme's keys look like: words on its own ground, with a bar in the lamps' colour over the one that is on. */
+.mc-axis-foot > button { border: 0 !important; border-image: none !important; border-radius: 0 !important; background: none !important; color: var(--muted) !important; box-shadow: none !important; text-shadow: none !important; }
+.mc-axis-foot > .mc-axis-scale { flex: 1 1 auto; display: flex; align-items: stretch; }
+.mc-axis-scale > span { flex: 1 1 0; display: flex; align-items: center; justify-content: center; }
+.mc-axis-foot > .mc-axis-away { flex: 0 0 19px; border-left: 1px solid var(--line) !important; }
+.mc-axis-foot .on { color: var(--text) !important; box-shadow: inset 0 2px 0 var(--ui) !important; }
+.mc-axis-foot > button:hover:not(:disabled) { color: var(--text) !important; }
+.mc-axis button:disabled { opacity: .35; }
+.mc-axis > .mc-axis-auto { position: absolute; left: 6px; right: 5px; height: 18px; }
+/* On a phone the corner has room for one word, the scale that holds; the per cents are in the sheet. */
+.mc-axis.slim .mc-axis-away, .mc-axis.slim .mc-axis-scale > span:not(.on) { display: none; }
+.mc-axis.slim .mc-axis-scale > .on { box-shadow: none !important; }
+.mc-axis.slim button::after { content: ""; position: absolute; inset: -14px 0 0 -10px; } .mc-axis.slim > .mc-axis-auto { left: 1px; right: 1px; height: 22px; } .mc-axis.slim > .mc-axis-auto::after { inset: -12px 0 -2px -10px; }
 .script-row-tool > :is(.mc-tall, .mc-dye)[aria-pressed="true"] { opacity: 1; }
 /* A line that goes from hollow to full: the price drawn in the strip's colours. */
 .mc-dye { --lone: var(--lone-dye-11); }
@@ -290,7 +351,7 @@ html[data-bar="compact"] .mc-replay > .mc-slide { flex: 1 1 60px; width: auto; m
 .mc-case-head span { color: var(--muted); }
 .mc-cases { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 .mc-cases td { padding: 2px 6px 2px 0; border-top: 1px solid var(--line); }
-.mc-cases td:nth-child(n + 2) { text-align: right; }
+.mc-cases :is(td, th):nth-child(n + 2) { text-align: right; } .mc-cases th { padding: 0 6px 3px 0; color: var(--muted); font-weight: 400; } .mc-cases th:first-child { color: var(--text); font-weight: 600; text-align: left; } .mc-times { margin-top: 8px; } .mc-times + .mc-times { margin-top: 12px; }
 .mc-cases tr { cursor: pointer; } .mc-cases tr:hover td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .mc-cases tr.early { color: var(--muted); font-style: italic; }
 .mc-lit { margin: 2px 0 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); } .mc-lit > h4 { margin: 0 0 7px; }
@@ -357,6 +418,8 @@ html[data-material="glass"] .mc-drawing > .draw-editor:not(.glass-over) { backgr
 .mc-toolgrid > .mc-tool[hidden] { display: none; }
 .mc-toolgrid .mc-tool-take { align-items: flex-start; padding: 6px 8px; }
 .macro .mc-drawing > .draw-say.mc-say { top: auto; z-index: 54; }
+/* A finger that aims has read how to, and the glass needs the room; why a tool can't be used there stays. */
+.mc-say.aiming:not(.warn) { visibility: hidden; }
 /* A phone's list of tools is as wide as the screen: the next step waits until it closes. */
 .macro .mc-drawing.picking > .mc-say.phone { display: none; }
 .mc-say .draw-glyph { width: 15px; height: 15px; display: block; }

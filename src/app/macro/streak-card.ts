@@ -1,8 +1,9 @@
 import { HoverCard } from '../hovercard.ts';
-import { t } from '../i18n.ts';
+import { t, tn } from '../i18n.ts';
 import type { InfoLine } from '../infobox.ts';
 import { DAY, type Days } from './candles.ts';
-import { dayWords } from './dates.ts';
+import type { ChartMark } from './chart.ts';
+import { dayWords, shareText } from './dates.ts';
 import { BACK, middleOf, type Streak } from './streaks.ts';
 
 /** What the pointer rests on: a line over the price, or a level across a strip, with how long the price or the reading had stayed beyond it by the day pointed at. */
@@ -39,16 +40,22 @@ export function streakSays(q: Asked, press: Press = null): InfoLine[] {
   else if (now && !lengths.length) out.push({ text: low ? t('First time below this level.') : t('First time above this level.'), color: 'muted' });
   out.push(...pressSays(press, q.touch)); return out;
 }
-/** What a press on it would do: show what followed the earlier times, or put that away again; null where it does neither. */
-export type Press = 'see' | 'hide' | null;
-export const pressSays = (press: Press, touch: boolean): InfoLine[] => press === null ? [] : [{ text: press === 'see' ? touch ? t('Tap again to see what followed earlier times') : t('Press to see what followed earlier times') : touch ? t('Tap again to hide what followed') : t('Press to hide what followed'), rule: true }];
+/** What a press on it would do: show what followed earlier times (of which kind, how many there are, and the day it starts from), or put that away again; null where it does neither. */
+export type Press = { readonly what: string; readonly n: number; readonly day: string } | 'see' | 'hide' | null;
+export const pressSays = (press: Press, touch: boolean): InfoLine[] => press === null ? [] : typeof press === 'object' ? [{ text: `${press.what} · ${tn(press.n, '{n} earlier time', '{n} earlier times')}`, rule: true, wrap: true }, { text: touch ? t('Tap again to start the lines on {day}', { day: press.day }) : t('Press to start the lines on {day}', { day: press.day }) }] : [{ text: press === 'see' ? touch ? t('Tap again to see what followed earlier times') : t('Press to see what followed earlier times') : touch ? t('Tap again to hide what followed') : t('Press to hide what followed'), rule: true }];
+
+/** What a mark of the chart's own stands for; `day`: its day, in words, and `born`: when its line's rule was published. */
+export function markSays(q: ChartMark, day: string, born: string): InfoLine[] {
+  if (q.kind === 'born') return [{ label: q.name, text: '', bold: true, ink: q.color }, { label: t('Published'), text: born }, { text: t('What is faint on the chart and dashed on its gauge came before that day. The rule was made knowing that past.'), color: 'muted', wrap: true }];
+  return [{ label: q.name, text: q.said, bold: true, ink: q.color }, { text: q.kind === 'high' ? t('In its highest 5 % so far') : t('In its lowest 5 % so far') }, { text: `${day} · ${t('higher than {share} of the days before', { share: shareText(q.place) })}`, color: 'muted', wrap: true }, ...(q.early ? [{ text: t('Before the rule was published'), color: 'muted' as const }] : [])];
+}
 
 /** The card itself, beside the pointer. */
 export class StreakCard {
   #card: HoverCard | null = null;
   /** `press`: what one on what is asked about does. */
   constructor(private over: HTMLElement, private press: (q: Asked) => Press = () => null) {}
-  show(q: Asked | null): void {
-    if (!q) { this.#card?.hide(); return; } const box = this.over.getBoundingClientRect(); (this.#card ??= new HoverCard()).show(streakSays(q, this.press(q)), box.left + q.x, box.top + q.y, q.under);
-  }
+  show(q: Asked | null): void { if (q) this.tell(streakSays(q, this.press(q)), q, q.under); else this.#card?.hide(); }
+  /** The same card for what else the chart has there. */
+  tell(lines: readonly InfoLine[], { x, y }: { readonly x: number; readonly y: number }, under = false): void { const box = this.over.getBoundingClientRect(); (this.#card ??= new HoverCard()).show(lines, box.left + x, box.top + y, under); }
 }

@@ -7,7 +7,8 @@
 //
 // A file is taken from the site (--previous) where its copy there is sound and reaches further than the repository's (--fallback). The finished UTC days
 // since are laid on it (scripts/macro-pack.mts); what comes of it is read back as the page reads it, and only then takes the file's place. Where
-// anything fails the file stays as it was and a line says why: this never fails a publication. --only: some of prices, chain, cost, left.
+// anything fails the file stays as it was and a line says why: this never fails a publication. --only: some of prices, chain, cost, left, market.
+// market.json and supply.json are only ever added to, a day at a time, and only where they are: their history is not to be had again without a key (`market` below).
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,13 +16,13 @@ import { DAY, startOf } from '../src/app/macro/candles.ts';
 import { readBitview, type ChainSeries } from '../src/app/macro/data.ts';
 import { isoDay } from '../src/app/macro/dates.ts';
 import { BITVIEW, KLINES } from '../src/app/macro/load.ts';
-import { MACRO_COINS, type MacroCoin } from '../src/app/macro/state.ts';
+import { MACRO_COINS, type Coin } from '../src/app/macro/state.ts';
 import {
-  FIRST_MONTH_END, FIRST_SUNDAY, GENESIS, OVERLAP, better, chainFile, costFile, dateOn, inDollars, joinedPrices, laidChain, laidLeft, laidPrices, leftFile, monthEndsAfter,
-  priceFile, questions, seriesOn, sundaysAfter, weekOn, wholeChain, type Cost, type Kind, type Left, type Row,
+  FIRST_MONTH_END, FIRST_SUNDAY, GENESIS, OVERLAP, better, chainFile, costFile, dateOn, inDollars, joinedPrices, laidChain, laidLeft, laidMarket, laidPrices, laidSupply, leftFile, marketFile, marketNow, monthEndsAfter,
+  priceFile, questions, seriesOn, sundaysAfter, supplyFile, weekOn, wholeChain, type Cost, type Kind, type Left, type Row,
 } from './macro-pack.mts';
 
-export const PARTS = ['prices', 'chain', 'cost', 'left'] as const;
+export const PARTS = ['prices', 'chain', 'cost', 'left', 'market'] as const;
 export type PartName = (typeof PARTS)[number];
 export interface Options {
   /** Where the site has its files; null to go on from the repository's alone. */
@@ -32,6 +33,8 @@ export interface World { readonly fetch: typeof fetch; readonly now: () => numbe
 /** What became of a run: how often each source was asked, the files with new days, and why others still lack some. */
 export interface Outcome { readonly asked: Readonly<Record<string, number>>; readonly renewed: readonly string[]; readonly behind: ReadonlyMap<string, string> }
 
+/** The 125 largest coins as CoinMarketCap has them now, for which it asks for no key; and how long after midnight UTC what they are worth may still stand for the day before. */
+export const LARGEST = 'https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/listings/latest?limit=125&convert=USD', CLOSE_ENOUGH = 6 * 3_600_000;
 /** A packed table is some hundreds of questions: it is made from nothing by hand alone. */
 const NO_COPY = new Error('no copy to go on from (--full makes one)');
 const why = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -39,12 +42,12 @@ const why = (error: unknown): string => error instanceof Error ? error.message :
 class Refused extends Error {}
 
 /**
- * A source, asked politely: so many questions at a time and a pause after each. One that is not answered is asked a second time a little later, and
+ * A source, asked politely: so many questions at a time and a pause after each. One that is not answered is asked a second time a little later (`again`, ms), and
  * after three that were not answered in a row nothing more is asked of it.
  */
 class Source {
   asked = 0; #busy = 0; #unanswered = 0; #gone: Error | null = null; readonly #line: (() => void)[] = [];
-  constructor(readonly name: string, private world: World, private until: number, private atOnce: number, private pause: number) {}
+  constructor(readonly name: string, private world: World, private until: number, private atOnce: number, private pause: number, private again = 2_000) {}
   async bytes(url: string, patience = 15_000): Promise<Uint8Array> {
     if (this.#busy < this.atOnce) this.#busy++; else await new Promise<void>(go => { this.#line.push(go); });
     try {
@@ -55,7 +58,7 @@ class Source {
           if (error instanceof Refused) { this.#unanswered = 0; throw error; }
           const said = new Error(`${this.name}: ${why(error)}`); if (++this.#unanswered >= 3) this.#gone = said;
           if (second || this.#gone) throw said;
-          await this.world.wait(2_000);
+          await this.world.wait(this.again);
         }
       }
     } finally { void this.world.wait(this.pause).then(() => { const next = this.#line.shift(); if (next) next(); else this.#busy--; }); }
@@ -107,7 +110,7 @@ async function series(bitview: Source, ids: readonly string[], start: number): P
 
 export async function macroFiles(o: Options, world: World): Promise<Outcome> {
   const began = world.now(), today = startOf(began, 'day'), until = o.full ? Infinity : began + 180_000;
-  const site = new Source('the site', world, until, 12, 0), bitview = new Source('Bitview', world, until, 2, 250), binance = new Source('Binance', world, until, 4, 100), older = new Source('Bitstamp or Bitfinex', world, until, 1, 500);
+  const site = new Source('the site', world, until, 12, 0), bitview = new Source('Bitview', world, until, 2, 250), binance = new Source('Binance', world, until, 4, 100), older = new Source('Bitstamp or Bitfinex', world, until, 1, 500), largest = new Source('CoinMarketCap', world, until, 1, 0, 30_000);
   const renewed: string[] = [], behind = new Map<string, string>(), ends = new Map<string, number>(), copies = new Map<string, number>();
   const write = (name: string, bytes: Uint8Array): void => { const file = path.join(o.out, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(`${file}.new`, bytes); fs.renameSync(`${file}.new`, file); };
 
@@ -137,21 +140,25 @@ export async function macroFiles(o: Options, world: World): Promise<Outcome> {
   const bitcoin = once(() => klines(binance, 'BTCUSDT', 0));
   const bitfinex = async (symbol: string, from = 0): Promise<{ name: string; rows: Row[] }> => ({ name: 'Bitfinex',
     rows: list('Bitfinex', await older.json(`https://api-pub.bitfinex.com/v2/candles/trade:1D:${symbol}/hist?limit=10000&sort=1`, 30_000)).map(k => candle('Bitfinex', [k[0], k[1], k[3], k[4], k[2], Number(k[5]) * Number(k[2])])).filter(r => r[0] >= from) });
+  const bitstamp = async (symbol: string, from: number): Promise<{ name: string; rows: Row[] }> => {
+    const all: Row[] = [];
+    for (let t = from; t < today; t += 1000 * DAY) {
+      const page = await older.json(`https://www.bitstamp.net/api/v2/ohlc/${symbol}/?step=86400&limit=1000&start=${t / 1000}`, 30_000) as { data?: { ohlc?: unknown } } | null, rows = page?.data?.ohlc;
+      if (!Array.isArray(rows)) throw new Error('Bitstamp: no candles in the answer');
+      for (const k of rows as Record<string, unknown>[]) all.push(candle('Bitstamp', [Number(k.timestamp) * 1000, k.open, k.high, k.low, k.close, Number(k.volume) * Number(k.close)]));
+    }
+    return { name: 'Bitstamp', rows: [...new Map(all.map(r => [r[0], r])).values()].filter(r => r[3] > 0 && r[4] > 0).sort((a, b) => a[0] - b[0]) };
+  };
   const pair = async (symbol: string): Promise<{ name: string; rows: Row[] }> => ({ name: 'Binance, BTC pair', rows: inDollars(await klines(binance, symbol, 0), await bitcoin()) });
   /** Where a coin's days are from before Binance traded it for dollars, the oldest first: another exchange, or Binance's own market of it for Bitcoin. */
-  const before: Partial<Record<MacroCoin, () => Promise<{ name: string; rows: Row[] }[]>>> = {
+  const before: Partial<Record<Coin, () => Promise<{ name: string; rows: Row[] }[]>>> = {
     BTC: async () => {
       const raw = await bitview.json(`${BITVIEW}/series/price_ohlc/day1`, 30_000) as { data?: unknown }, chain = list('Bitview', Array.isArray(raw?.data) ? raw.data.map(p => p ?? [0, 0, 0, 0]) : null);
-      const stamp: Row[] = [];
-      for (let t = Date.UTC(2011, 7, 18); t < today; t += 1000 * DAY) {
-        const page = await older.json(`https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=86400&limit=1000&start=${t / 1000}`, 30_000) as { data?: { ohlc?: unknown } } | null, rows = page?.data?.ohlc;
-        if (!Array.isArray(rows)) throw new Error('Bitstamp: no candles in the answer');
-        for (const k of rows as Record<string, unknown>[]) stamp.push(candle('Bitstamp', [Number(k.timestamp) * 1000, k.open, k.high, k.low, k.close, Number(k.volume) * Number(k.close)]));
-      }
-      return [{ name: 'On-chain estimate', rows: chain.map((p, i) => candle('Bitview', [GENESIS + i * DAY, ...p, 0])).filter(r => r[3] > 0 && r[4] > 0) }, { name: 'Bitstamp', rows: [...new Map(stamp.map(r => [r[0], r])).values()].sort((a, b) => a[0] - b[0]) }];
+      return [{ name: 'On-chain estimate', rows: chain.map((p, i) => candle('Bitview', [GENESIS + i * DAY, ...p, 0])).filter(r => r[3] > 0 && r[4] > 0) }, await bitstamp('btcusd', Date.UTC(2011, 7, 18))];
     },
     ETH: async () => [await bitfinex('tETHUSD')], XRP: async () => [await bitfinex('tXRPUSD')], ZEC: async () => [await bitfinex('tZECUSD', Date.UTC(2016, 10, 12))],
     BNB: async () => [await pair('BNBBTC')], ADA: async () => [await pair('ADABTC')], TRX: async () => [await pair('TRXBTC')], LINK: async () => [await pair('LINKBTC')],
+    LTC: async () => [await bitfinex('tLTCUSD')], DASH: async () => [await bitfinex('tDSHUSD')], BCH: async () => [await bitstamp('bchusd', Date.UTC(2017, 11, 4))], XLM: async () => [await pair('XLMBTC')],
   };
 
   const parts: Record<PartName, () => Promise<void>> = {
@@ -205,6 +212,19 @@ export async function macroFiles(o: Options, world: World): Promise<Outcome> {
         return table!;
       });
     },
+    /**
+     * The whole market's values and the coins in circulation, both from one question a day for what they are now, which soon after midnight is what the day
+     * closed at. Later than that the day before stays unknown, and is left out when the next one is noted down.
+     */
+    async market() {
+      const values = await take(marketFile, 'market.json'), supply = await take(supplyFile, 'supply.json'), { file: v } = values, { file: s } = supply, day = today - DAY; let asked: Promise<unknown> | null = null;
+      const now = async (): Promise<ReturnType<typeof marketNow>> => {
+        if (began - today > CLOSE_ENOUGH) throw new Error(`too late in the day to ask what the coins were worth at the end of ${isoDay(day)}`);
+        return marketNow(await (asked ??= largest.json(LARGEST)), today);
+      };
+      if (v && marketFile.end(v) < today) await put(marketFile, values, async () => laidMarket(v, day, await now()));
+      if (s && supplyFile.end(s) < today) await put(supplyFile, supply, async () => { const { next, odd } = laidSupply(s, day, (await now()).supply); if (odd.length) world.warn(`supply.json: ${odd.join(', ')} not taken over, half or twice what it was`); return next; });
+    },
   };
   /** The first block of every day, the one under way included: it says which days are over, and which blocks were theirs. */
   const heights = once(async () => { const raw = await bitview.json(`${BITVIEW}/series/first_height/day1`) as { data?: unknown } | null; if (!Array.isArray(raw?.data) || !raw.data.every(v => typeof v === 'number')) throw new Error('Bitview: no blocks by day in the answer'); return raw.data as number[]; });
@@ -219,7 +239,7 @@ export async function macroFiles(o: Options, world: World): Promise<Outcome> {
   }
   const reasons = new Map<string, string[]>(); for (const [name, reason] of behind) reasons.set(reason, [...reasons.get(reason) ?? [], name]);
   for (const [reason, names] of reasons) world.warn(`behind: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}: ${reason}`);
-  const asked = Object.fromEntries([site, bitview, binance, older].map(s => [s.name, s.asked]));
+  const asked = Object.fromEntries([site, bitview, binance, older, largest].map(s => [s.name, s.asked]));
   world.say(`${renewed.length} files renewed; asked: ${Object.entries(asked).filter(([, n]) => n).map(([name, n]) => `${name} ${n}`).join(', ') || 'nobody'}; ${((world.now() - began) / 1000).toFixed(1)} s`);
   return { asked, renewed, behind };
 }
@@ -227,7 +247,7 @@ export async function macroFiles(o: Options, world: World): Promise<Outcome> {
 async function main(args: readonly string[]): Promise<void> {
   const arg = (name: string): string | undefined => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const only = (arg('only') ?? PARTS.join()).split(',').filter((p): p is PartName => (PARTS as readonly string[]).includes(p));
-  if (!only.length) { console.error('usage: macro-files [--previous <address>] [--fallback <folder>] [--out <folder>] [--full] [--only prices,chain,cost,left]'); process.exitCode = 2; return; }
+  if (!only.length) { console.error('usage: macro-files [--previous <address>] [--fallback <folder>] [--out <folder>] [--full] [--only prices,chain,cost,left,market]'); process.exitCode = 2; return; }
   const warn = (line: string): void => { console.log(`${process.env.GITHUB_ACTIONS ? '::warning::Macro\'s files: ' : 'note: '}${line}`); };
   try {
     await macroFiles({ previous: arg('previous') ?? 'https://liquiditymapper.com/macro/', fallback: arg('fallback') ?? 'src/app/public/macro', out: arg('out') ?? 'dist/macro', full: args.includes('--full'), only },

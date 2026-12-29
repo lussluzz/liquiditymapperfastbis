@@ -1,14 +1,17 @@
 import { DAY, startOf, withNewer, type Days } from './candles.ts';
 import { INDICATORS, WOKE_SERIES } from './catalog.ts';
-import { joined, readBitview, readChain, readCost, readLeft, readPrices, type ChainSeries, type CostMap, type LeftTable, type PriceFile } from './data.ts';
+import { joined, readBitview, readChain, readCost, readLeft, readMarket, readPrices, readSupply, type ChainSeries, type CostMap, type LeftTable, type PriceFile } from './data.ts';
 import { isoDay } from './dates.ts';
-import type { MacroCoin } from './state.ts';
+import { capPrices, marketPrices } from './market.ts';
+import { besides, pairFile } from './pair.ts';
+import { isCoin, isMarket, measureOf, partsOf, type Coin, type MacroCoin, type Shown } from './state.ts';
 
 /**
  * How the Macro view gets its histories: files of the page's own (public/macro/), which the site's daily run brings to the last finished day
  * (scripts/macro-files.mts), each fetched once while the page is open and held; then the day under way, and any before it that a file lacks, straight
  * from their sources, a price's from Binance's public market data and an on-chain series' from Bitview (bitview.space, free and open). Neither is
- * waited for: the file is drawn as soon as it is there and grows by its newest days when they come.
+ * waited for: the file is drawn as soon as it is there and grows by its newest days when they come. What the whole market is worth nobody is asked for: those
+ * charts end with their file.
  */
 const FILES = 'macro/';
 export const KLINES = 'https://data-api.binance.vision/api/v3/klines', BITVIEW = 'https://bitview.space/api';
@@ -30,16 +33,39 @@ function once<K, T>(make: (key: K) => Promise<T | null>): (key: K) => Promise<T 
   };
 }
 
-export const loadPrices = once<MacroCoin, PriceFile>(async coin => readPrices(await (await get(`${FILES}prices/${coin}.json`)).json()));
+const loadCoin = once<Coin, PriceFile>(async coin => readPrices(await (await get(`${FILES}prices/${coin}.json`)).json()));
+/** A file not every site has (the whole market's, the coins in circulation), asked for only when a chart made of it or the window that offers them is opened. Where it is not, nobody asks twice and nothing is said of it. */
+export function ifThere<T>(name: string, read: (raw: unknown) => T | null): () => Promise<T | null> {
+  let none = false; const load = once<string, T>(async file => { const r = await fetch(FILES + file, { signal: AbortSignal.timeout(OWN_MS) }); if (r.status === 404) { none = true; return null; } if (!r.ok) throw new Error(`${r.status} for ${file}`); return read(await r.json()); });
+  return () => none ? Promise.resolve(null) : load(name);
+}
+export const loadMarket = ifThere('market.json', readMarket), loadSupply = ifThere('supply.json', readSupply);
+/** A chart's file, made of a coin's own prices, a chart of the whole market, or two of these divided; `own`: a coin's prices as they are now. */
+async function madeOf(coin: MacroCoin, own: (coin: Coin) => Promise<PriceFile | null>): Promise<PriceFile | null> {
+  const [one, by] = partsOf(coin), cap = measureOf(coin) === 'cap', side = async (x: Shown): Promise<PriceFile | null> => {
+    if (isMarket(x)) { const m = await loadMarket(); return m && marketPrices(x, m); }
+    const [f, supply] = await Promise.all([own(x), cap ? loadSupply() : null]); return cap ? f && supply && capPrices(f, supply) : f;
+  };
+  if (by === null) return side(one); const [a, b] = await Promise.all([side(one), side(by)]); return a && b && pairFile(a, b, besides(one, by));
+}
+export const loadPrices = (coin: MacroCoin): Promise<PriceFile | null> => madeOf(coin, loadCoin);
 export const loadChain = once<string, ChainSeries>(async id => readChain(await (await get(`${FILES}chain/${id}.json`)).json()));
 export const loadCost = once<'cost', CostMap>(async () => readCost(await (await get(`${FILES}cost.bin`)).arrayBuffer()));
 export const loadLeft = once<'left', LeftTable>(async () => readLeft(await (await get(`${FILES}left.bin`)).arrayBuffer()));
 
 /** The newest days as last asked for: until they are in, the last day the view knows of is its file's. */
 let newest: Promise<Days> | null = null;
-/** The days since a coin's file was made, from the exchange, with the one under way. The same days where it cannot be reached. */
-export const newerDays = (coin: MacroCoin, days: Days): Promise<Days> => newest = daysSince(coin, days);
-async function daysSince(coin: MacroCoin, days: Days): Promise<Days> {
+/** The days since a chart's files were made, with the one under way, from the exchange. The same days where it cannot be reached, and where nothing has moved. */
+export const newerDays = (coin: MacroCoin, days: Days): Promise<Days> => isCoin(coin) ? newest = daysSince(coin, days).then(got => got ?? days) : newerMade(coin, days);
+/** What is made of coins grows with the coins' own days, each held until the next asking, and only while all of them come: one from now is never divided by one from before. With the whole market in it, it ends as that file does, so a coin is asked for only where its own file ends before. */
+const grown = new Map<Coin, Days>();
+async function newerMade(coin: MacroCoin, days: Days): Promise<Days> {
+  const market = partsOf(coin).some(x => x !== null && isMarket(x)) ? await loadMarket() : null, until = market ? market.from + market.n * DAY : Infinity;
+  const made = (await madeOf(coin, async x => { const file = await loadCoin(x); if (!file) return null; let own = grown.get(x) ?? file.days; if (own.from + own.n * DAY < until) { const got = await daysSince(x, own); if (!got) return null; grown.set(x, own = got); } return { ...file, days: own }; }))?.days;
+  const last = days.n - 1; return !made || made.n < days.n || made.n === days.n && (['h', 'l', 'c'] as const).every(k => made[k][last] === days[k][last]) ? days : made;
+}
+/** Null where the exchange does not answer. */
+async function daysSince(coin: Coin, days: Days): Promise<Days | null> {
   if (!days.n) return days;
   try {
     const since = days.from + (days.n - 1) * DAY, rows: number[][] = [];
@@ -52,7 +78,7 @@ async function daysSince(coin: MacroCoin, days: Days): Promise<Days> {
       from = rows[rows.length - 1]![0]! + DAY;
     }
     return withNewer(days, rows);
-  } catch { return days; }
+  } catch { return null; }
 }
 
 /** How long an answer about the day under way is gone by (a block comes every ten minutes or so), and where a browser session keeps it. */

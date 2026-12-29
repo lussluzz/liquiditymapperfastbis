@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Bitview, costOf, newerChain, newerDays, readOrigins, readProfile } from '../src/app/macro/load.ts';
+import { readFileSync } from 'node:fs';
+import { Bitview, costOf, ifThere, loadPrices, newerChain, newerDays, readOrigins, readProfile } from '../src/app/macro/load.ts';
 import { DAY } from '../src/app/macro/candles.ts';
 import { INDICATORS, WOKE_SERIES } from '../src/app/macro/catalog.ts';
-import { CostMap, type ChainSeries } from '../src/app/macro/data.ts';
+import { CostMap, readPrices, writeMarket, writeSupply, type ChainSeries } from '../src/app/macro/data.ts';
 /** The on-chain service's own answers, laid on what the page holds: checked field by field, since they come from outside. */
 const map = { rows: 10, rowFrom: (p: number): number => Math.round(Math.log10(p) * 2) };
 test('a day of the coins’ cost is laid on the map’s own rows; coins with no price and prices past its ends are not lost to the wrong place', () => {
@@ -87,4 +88,37 @@ test('the column of the files\' last day is not asked for while the day under wa
     assert.equal(await first, null); assert.deepEqual(s.asked.map(u => u.pathname), ['/api/urpd/all/2026-12-24', '/api/urpd/lth/2026-12-24']);
     binance = false; const alone = service(() => answer), late = costOf('2026-12-23', m, alone.page()); assert.equal((await newerDays('BTC', held)).n, 3); assert.equal((await late)?.close, 80_000); assert.deepEqual(alone.asked.map(u => u.pathname), ['/api/urpd/all/2026-12-23', '/api/urpd/lth/2026-12-23']);
   } finally { globalThis.fetch = real; }
+});
+test('a pair is made of its two coins\' files, each asked for once, and of both coins\' newest days; where one stays away the pair ends with it', async () => {
+  const real = globalThis.fetch, asked: string[] = []; let down = '';
+  const file = (coin: string): string => readFileSync(`src/app/public/macro/prices/${coin}.json`, 'utf8'); let end = 0, eth = 3000, last = { ETH: 0, BTC: 0 };
+  globalThis.fetch = async (url: unknown) => {
+    const u = String(url); asked.push(u); const own = /prices\/(\w+)\.json$/.exec(u); if (own) return new Response(file(own[1]!));
+    const q = new URL(u).searchParams, coin = q.get('symbol')!.slice(0, -4) as 'ETH' | 'BTC'; if (coin === down) throw new Error('down');
+    const c = coin === 'ETH' ? eth : 60_000, k = (t: number): unknown[] => [t, `${c}`, `${c * 1.1}`, `${c * 0.9}`, `${c}`, '5', t + DAY - 1, '9']; last[coin]++; return new Response(JSON.stringify([k(end), k(end + DAY)]));
+  };
+  try {
+    const pair = (await loadPrices('ETH/BTC'))!, days = pair.days; assert.ok(days.n > 3000); assert.equal((await loadPrices('ETH/BTC'))!.days.n, days.n); assert.deepEqual(asked.map(u => u.split('/').at(-1)).sort(), ['BTC.json', 'ETH.json']);
+    end = days.from + (days.n - 1) * DAY; const more = await newerDays('ETH/BTC', days); assert.equal(more.n, days.n + 1); assert.ok(Math.abs(more.c[days.n]! - 0.05) < 1e-12); assert.deepEqual(last, { ETH: 1, BTC: 1 });
+    down = 'BTC'; eth = 4500; assert.equal(await newerDays('ETH/BTC', more), more, 'a price from now is not divided by one from before'); eth = 3000;
+    end += DAY; const held = await newerDays('ETH/BTC', more); assert.equal(held.n, days.n + 1, 'no day without the other coin\'s price'); down = ''; assert.equal((await newerDays('ETH/BTC', held)).n, days.n + 2);
+  } finally { globalThis.fetch = real; }
+});
+
+test('a chart of the whole market is made of the one file and ends with it, and a coin\'s market cap of its price and the coins there were', async () => {
+  const real = globalThis.fetch, warn = console.warn, asked: string[] = [], warned: unknown[] = []; console.warn = (...a: unknown[]) => { warned.push(a); };
+  const own = readPrices(JSON.parse(readFileSync('src/app/public/macro/prices/SOL.json', 'utf8')))!.days, end = own.from + own.n * DAY, n = 40, row = (v: number): Float64Array => Float64Array.from({ length: n }, (_, i) => v + i * 1e8);
+  // The market's file goes on for a day after the coin's own.
+  const text = writeMarket({ from: end - (n - 1) * DAY, n, step: 1e4, parts: [], rows: { total: row(2e12), others: row(2e11), usdt: row(1.6e11), usdc: row(6e10), dai: row(5e9), stables: row(2.5e11) } }), supply = writeSupply({ until: end, parts: ['A count'], of: new Map([['SOL', { t: [end - 400 * DAY, end - 10 * DAY], coins: [5e8, 5.5e8], step: 1e4 }]]) });
+  globalThis.fetch = async (url: unknown) => {
+    const u = String(url); asked.push(u.split('/').at(-1)!); if (u.endsWith('none.json')) return new Response('', { status: 404 }); if (u.endsWith('market.json')) return new Response(text); if (u.endsWith('supply.json')) return new Response(supply); if (u.endsWith('SOL.json')) return new Response(readFileSync('src/app/public/macro/prices/SOL.json', 'utf8'));
+    const from = Number(new URL(u).searchParams.get('startTime')); return new Response(JSON.stringify([0, 1, 2].map(k => [from + k * DAY, '100', '110', '90', '100', '5', from + (k + 1) * DAY - 1, '9'])));
+  };
+  try {
+    const total = (await loadPrices('TOTAL'))!; assert.equal(total.days.n, n); assert.deepEqual(asked, ['market.json']); assert.equal(await newerDays('TOTAL', total.days), total.days, 'nobody is asked for a day more'); await loadPrices('USDT.D'); assert.deepEqual(asked, ['market.json']);
+    const pair = (await loadPrices('SOL/USDT.D'))!.days; assert.equal(pair.from + pair.n * DAY, end); const more = await newerDays('SOL/USDT.D', pair); assert.equal(more.n, n, 'it ends as the market\'s file does, with the coin\'s day between from the exchange'); assert.ok(Math.abs(more.c[n - 1]! - 100 / (100 * (1.6e11 + (n - 1) * 1e8) / (2e12 + (n - 1) * 1e8))) < 0.01); assert.equal(more.sides!.length, 2);
+    const held = asked.length; assert.equal(await newerDays('SOL/USDT.D', more), more); assert.equal(asked.length, held, 'and is not asked for again');
+    const cap = (await loadPrices('SOL.cap'))!, d = cap.days, i = Math.round((end - 10 * DAY - d.from) / DAY); assert.equal(d.from, end - 400 * DAY, 'from the first day its coins are counted'); assert.equal(d.c[i], own.c[own.n - 10]! * 5.5e8); assert.equal(d.c[d.n - 1], own.c[own.n - 1]! * 5.5e8, 'the last number holds on'); const share = (await loadPrices('SOL/TOTAL'))!.days; assert.ok(share.c[3]! > 0 && share.c[3]! < 1);
+    const none = ifThere('none.json', v => v); assert.equal(await none(), null); assert.equal(await none(), null); assert.equal(asked.filter(f => f === 'none.json').length, 1, 'a file the site does not have is asked for once'); assert.deepEqual(warned, [], 'and no word is said');
+  } finally { globalThis.fetch = real; console.warn = warn; }
 });
