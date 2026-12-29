@@ -149,9 +149,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .toolbar .brand .lmf-plate, .toolbar .deck.deck-tools > legend.tools-legend .lmf-plate {
   display: inline-block; flex: none; padding: 0 3px; font-size: 10px; line-height: 13px; font-weight: 800; letter-spacing: .16em; text-indent: .16em;
   color: var(--panel); background: var(--text); border-radius: 2px;
+  /* The letters are centred by their own height: what a device's font leaves above and below them does not count. */
+  height: 13px; align-content: center; text-box: trim-both cap alphabetic;
 }
+/* An odd height starts on a whole pixel this way: from half a pixel on, the letters would be rounded down by one. */
+.toolbar .deck.deck-tools > legend.tools-legend .lmf-plate { margin-top: 1px; }
 /* In the phone's and tablet's bar the mark stands beside full-size keys, so it is drawn larger. */
-.toolbar .brand .lmf-plate { padding: 0 5px; font-size: 13px; line-height: 20px; letter-spacing: .1em; text-indent: .1em; }
+.toolbar .brand .lmf-plate { height: 20px; padding: 0 5px; font-size: 13px; line-height: 20px; letter-spacing: .1em; text-indent: .1em; }
 .toolbar .deck.deck-tools > legend.tools-legend .tools-legend-rule {
   flex: 1; min-width: 6px; height: 1px; background: color-mix(in srgb, var(--edge) 55%, var(--line));
 }
@@ -179,7 +183,7 @@ html[data-frame="textmode"] .toolbar.cockpit :is(button, select) { padding: 2px 
 html[data-frame="textmode"] .toolbar.cockpit .led-btn { padding-left: 17px; }
 html[data-frame="textmode"] .toolbar.cockpit .led-btn::before { left: 5px; }
 .toolbar .deck .chips:empty { display: none; }
-/* Twelve pane switches in two rows of six (2026-11-12: the candles left them for the Chart type button, Mirror for the order book's Cues panel;
+/* Twelve pane switches in two rows of six (2026-11-12: the candles left them for the Chart type button, Mirror for the order book's settings;
    2026-11-21: Flow history joined them); the overlap of their outlines kept across the rows too. Each column is as wide as its widest name
    (toolbar.ts PANE_TOGGLES sets who shares a column), and the names' sides are 3 px, not 4: with Flow history's, 1,366 px in English in the
    default frame is one row at 0.85 with 7.5 px to spare at 3 px and two rows at 4 (measured in Chrome). Every frame's full bar takes it; the
@@ -305,7 +309,7 @@ html[data-layout="desktop"] .statusbar { display: flex; }
 button, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 8px; cursor: pointer; }
 button:hover, select:hover { border-color: var(--muted); }
 button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
-.seg { display: inline-flex; }
+.seg { display: inline-flex; } .seg[hidden] { display: none; }
 .seg button { border-radius: 0; margin-left: -1px; }
 .seg button:first-child { border-radius: var(--radius) 0 0 var(--radius); margin-left: 0; }
 .seg button:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
@@ -712,6 +716,8 @@ html[data-layout="desktop"] .pane .pane-head.fit-has-lead > strong { flex: 0 1 a
 html[data-layout="desktop"] .pane .pane-head > .fit-lead[data-fit="row"]:not([hidden]) { flex: 1 1 auto; display: flex; }
 html[data-layout="desktop"] .pane .pane-head > .fit-lead[data-fit="row"] > button { flex: 1 1 0; }
 html[data-layout="desktop"] .pane .pane-head.fit-inline > .fit-cells:not(.fit-measuring) { display: none; }
+/* A caption that may go, where the cells stand on the first line only without it. */
+html[data-layout="desktop"] .pane .pane-head.fit-bare:not(.fit-measuring-lead) > .fit-lead[data-fit-bare] > .cap { display: none; }
 html[data-layout="desktop"] .pane .pane-head.fit-inline > .side-break { display: none; }
 html[data-layout="desktop"] .pane .pane-head.fit-inline > .pane-tools { order: 3; }
 /* A tile: its caption above its select, the select as wide as the tile; every tile of a row as wide as the others. A cell that takes a whole row spans it. */
@@ -731,8 +737,6 @@ html[data-layout="desktop"] .pane .side-head:not(.fit-keys-below):has(> [data-fi
    stays at the end of the first line. */
 html[data-layout="desktop"] .pane .side-head.fit-keys-below > [data-fit="key"] { order: 3; }
 html[data-layout="desktop"] .pane .pane-head > .recenter-btn { --lone: var(--lone-recenter-share); }
-html[data-layout="desktop"] .pane .pane-head > .cues-btn { --lone: var(--lone-cues-share); }
-html[data-layout="desktop"] .pane .pane-head > .books-btn { --lone: var(--lone-books-share); }
 /* How wide the first line is on its own (ui/fit-grid.ts measures it for a moment): one line as wide as its content, without the cells. */
 html[data-layout="desktop"] .pane .pane-head.fit-measuring-line { width: max-content !important; flex-wrap: nowrap !important; }
 html[data-layout="desktop"] .pane .pane-head.fit-measuring-line > :is(.fit-cells, .fit-lead, .side-break) { display: none !important; }
@@ -761,7 +765,9 @@ html[data-layout="desktop"] .pane.ladder > .pane-head.side-head { padding: 3px 6
 html[data-layout="desktop"] .pane.ladder > .pane-head > [data-fit="key"]:not([hidden]) ~ [data-fit="key"]:not([hidden]) { margin-left: -6px; }
 html[data-layout="desktop"] .pane.ladder > .pane-head > .fit-cells { column-gap: 6px; }
 :root:not([data-frame="bevel"])[data-layout="desktop"] .pane.ladder > .pane-head label.ctl > .cap { font-size: 10px; line-height: 12px; letter-spacing: .05em; text-transform: uppercase; }
-html[data-layout="desktop"]:not([data-frame="bevel"]) .pane.ladder > .pane-head > .fit-cells > label.ctl:not([hidden]) { row-gap: 1px; }
+/* Its one choice under the name (a narrow column): the caption beside its list, on one line. */
+html[data-layout="desktop"] .pane.ladder > .pane-head > .fit-cells > label.ctl:not([hidden]) { display: flex; align-items: center; column-gap: 6px; }
+html[data-layout="desktop"] .pane.ladder > .pane-head > .fit-cells > label.ctl > select { flex: 1 1 0; width: auto; }
 .pane > canvas { flex: 1 1 auto; width: 100%; min-height: 0; display: block; }
 
 .pane-head { display: flex; align-items: center; gap: 10px; min-height: 26px; padding: 2px 10px; flex: 0 0 auto; flex-wrap: wrap; border-bottom: 1px solid var(--line); font-size: 11px; }
@@ -782,7 +788,7 @@ html[data-layout="desktop"]:not([data-frame="bevel"]) .pane.ladder > .pane-head 
    controls fold behind the settings key, which opens them in a panel (pane-tune.ts); the Liquidity Tracker's figures took a line of their own. */
 html[data-layout="desktop"] .pane-head .folded { display: none; }
 html[data-layout="desktop"] .pane-head.folding > .tune-btn { display: inline-grid; place-items: center; flex: none; box-sizing: border-box; width: var(--head-key, 22px); height: var(--head-key, 22px); min-height: 0; padding: 0; }
-html[data-layout="desktop"] .pane-head.folding > .tune-btn, .pane-head :is(.cvd-gear, .stats-gear) { --lone: var(--lone-sliders-15); }
+html[data-layout="desktop"] .pane-head.folding > .tune-btn, .pane-head :is(.cvd-gear, .stats-gear, .book-gear) { --lone: var(--lone-sliders-15); }
 html[data-layout="desktop"] .pane-head.tune-measuring { width: max-content !important; flex-wrap: nowrap !important; }
 html[data-layout="desktop"] .pane-head.tune-measuring > .readout { display: none !important; }
 .panel .tune-panel > .ctl { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; margin: 0; color: var(--text); }
@@ -1131,7 +1137,6 @@ table.keys td:first-child { width: 34%; white-space: nowrap; }
    desktop: it has no ground of its own, and a halo in the map's colour keeps its words and marks readable over the brightest of the heat. */
 .pane.heat .liq-kind.liq-phone, :root[data-frame="bevel"] .pane.heat .liq-kind.liq-phone { left: 8px; max-width: calc(100% - var(--gutter, 0px) - 84px); height: 34px; padding: 0 28px 0 11px; font-size: 13px; line-height: 32px;
   text-shadow: 0 0 2px var(--panel), 0 0 3px var(--panel), 0 0 5px var(--panel), 0 0 8px var(--panel); }
-.pane.heat .liq-kind.liq-phone::before, .pane.heat .liq-kind.liq-phone::after { filter: drop-shadow(0 0 1px var(--panel)) drop-shadow(0 0 1px var(--panel)) drop-shadow(0 0 2px var(--panel)); }
 .pane.heat .liq-kind.liq-phone.locked { padding-left: 28px; }
 .pane.heat .liq-kind.liq-phone::after { right: 11px; }
 .pane.heat .liq-kind.locked::before, .plus-tag.locked::before, .menu-item .tag.locked::before { content: ""; background: currentColor; }
@@ -1351,6 +1356,15 @@ ol.steps { margin: 6px 0 10px; padding-left: 20px; display: grid; gap: 8px; line
 .help-inline .more { margin-top: 6px; align-self: flex-start; }
 .panel-body > .help-inline[data-topic] { margin: -2px calc(-1 * var(--pad-end)) 8px -14px; }
 /* Where an explanation has a list (a mark's parts and what each means), sections of its own and a picture. */
+/* A script's explanation in its owner's words: their lines as written, and the box they are written in, as tall as they are and then scrolling. */
+.script-said { white-space: pre-line; overflow-wrap: anywhere; }
+.script-origin { margin-top: 10px; font-size: 12px; } .script-origin > summary { color: var(--muted); cursor: pointer; } .script-origin[open] > summary { margin-bottom: 6px; }
+.script-note { box-sizing: border-box; display: block; width: 100%; min-height: 84px; max-height: min(46vh, 340px); padding: 7px 9px; resize: vertical; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; }
+.script-note:focus-visible { outline: none; border-color: var(--ui); } .script-note ~ .panel-note { margin-top: 6px; } .script-note ~ .layout-tools { margin-top: 8px; }
+/* A phone zooms into a field whose letters are smaller than this. */
+html:is([data-layout^="phone"], [data-bar="compact"]) .script-note { font-size: 16px; }
+/* Nothing written yet: the sign stands back, in its place. */
+button.help.empty:not(.open, :hover, :focus-visible), .script-row-about.empty:not(.open, :hover, :focus-visible) { opacity: .5; }
 .help-rows { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; line-height: 1.4; }
 .help-rows dt { font-weight: 600; color: var(--text); }
 .help-rows dd { margin: 0; color: var(--muted); }
@@ -1540,6 +1554,9 @@ ol.steps { margin: 6px 0 10px; padding-left: 20px; display: grid; gap: 8px; line
 .session-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 /* The Range panel (range/tool.ts): the selection, then one line per figure. Buy and sell are the bid and ask colours of the theme. */
 .panel-tools .spacer { flex: 1; min-width: 0; }
+/* Which exchanges have a book of their own (the Order Book in Single): all, spot or perpetual at one press, and how many that is. */
+.book-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.book-picks > .muted { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
 .range-lines { display: flex; flex-direction: column; gap: 2px; }
 .range-title { font-weight: 650; font-size: 13px; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .range-note { margin: 2px 0 4px; }
@@ -1993,8 +2010,17 @@ html[data-frame="textmode"] .toolbar.cockpit .notify-key { width: 14px; }
 .theme-color > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The Scripts panel (script/panel.ts): a row per script with its switch, and the text box a script is written in. */
 .script-row > .script-on { display: inline-flex; flex: none; }
-.script-row > button:nth-child(2) { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.script-row > button:nth-child(2) { flex: 1; min-width: 9em; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .script-row .layout-date.error { color: var(--ask); }
+/* One that reads what this view has not: it cannot be switched on here, only opened, explained, kept or deleted. */
+.script-row.idle > :is(.script-on, button:nth-child(2)) { opacity: 0.5; }
+/* How it stands gives way before its name does, the reason of an idle one first; what is cut is in its tip. */
+.script-row.idle > button:nth-child(2) { min-width: 11em; }
+.script-row > .layout-date:not(.error) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On a phone the name has the first line to itself, with its switch and its "?"; how it stands and the other keys go under it. */
+html:is([data-layout^="phone"], [data-bar="compact"]) .script-row { flex-wrap: wrap; row-gap: 6px; }
+html:is([data-layout^="phone"], [data-bar="compact"]) .script-row > button:nth-child(2) { flex: 1 1 calc(100% - 108px); }
+html:is([data-layout^="phone"], [data-bar="compact"]) .script-row > .layout-date { flex: 1 1 30%; min-width: 0; white-space: normal; }
 .script-example > .script-example-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A script's "?" in the list and among the examples, right after its name as a pane's is after its title, and its description in a box
    under the row (script/panel.ts aboutToggle). */

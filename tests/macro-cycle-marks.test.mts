@@ -64,7 +64,7 @@ test('where the rings to come lie too close for their years, the band says when 
   const small = stand(4260, 200, true, { 2850: 0.86 }), all = small.lay(); assert.ok(all.words.some(w => w.text === '2021')); assert.ok(all.words.find(w => w.text === '2017')!.x > small.x(2850));
 }));
 test('a ring tells its time, twice; pressed it stays, pressed again or elsewhere it goes', () => withPage(texts => {
-  const s = stand(), x = s.x(4150), y = s.y(0.9), first = `If it took as long as in 2013: ${date(4150)}900 days after the low of ${date(3250)}The price top of ${date(1400)} came 900 days after its low, with All signals at 90.`; assert.equal(s.frame(x - 60, y), null); assert.equal(says(), ''); assert.equal(s.frame(x + 5, y - 5)!.m.on, 4150); assert.equal(says(), first); assert.equal(texts.filter(q => q === '900 days').length, 2, 'the same time there and here');
+  const s = stand(), x = s.x(4150), y = s.y(0.9), first = `If it took as long as in 2013: ${date(4150)}900 days after the low of ${date(3250)}Price top: ${date(1400)}${macroPrice(300)}All signals90`; assert.equal(s.frame(x - 60, y), null); assert.equal(says(), ''); assert.equal(s.frame(x + 5, y - 5)!.m.on, 4150); assert.equal(says(), first); assert.equal(texts.filter(q => q === '900 days').length, 2, 'the same time there and here');
   s.frame(); assert.equal(says(), ''); s.frame(s.x(1400), y); assert.equal(says(), `Price top: ${date(1400)}900 days after the low of ${date(500)}Price${macroPrice(300)}All signals90Counted from ${date(3250)}${date(4150)}`);
   // Kept its time stays drawn, and its card is there while a mouse is on it; after a tap it stays until something else is touched.
   assert.equal(s.marks.press(x, y + 4, false), true); texts.length = 0; s.frame(); assert.equal(texts.filter(q => q === '900 days').length, 2, 'kept'); assert.equal(says(), ''); s.frame(x, y); assert.equal(says(), first); assert.equal(s.marks.kept, 'top1400'); s.frame(s.x(1900), s.y(0.1)); assert.ok(says().startsWith(`Price low: ${date(1900)}`), 'what is pointed at comes first'); assert.equal(s.marks.press(x, y, false), true); s.frame(); assert.equal(says(), '');
@@ -81,7 +81,7 @@ test('rings that lie on each other are told apart by their years; a year is a pl
   s.frame(); for (const q of [a, b]) for (const touch of [false, true]) assert.equal(s.marks.at(q.x + q.w / 2, q.y + 5, touch)!.m, q.dot.m, `${q.dot.year}`); assert.equal(s.marks.at(b.x + b.w / 2, b.y - 9, false)?.m === b.dot.m && Math.hypot(b.dot.x - b.x - b.w / 2, b.dot.y - b.y + 9) > 9, false, 'beside its word nothing is meant'); assert.ok(dots.length > names.length - 1);
 }));
 test('a ring no price leads to at a steady pace says so', () => withPage(() => {
-  const s = stand(), x = s.x(4150), y = s.y(0.9); Object.assign(s.page, { ahead: { fallsShort: (m: { was: number }, v: number) => m.was === 1400 && v === 0.9 ? 0.834 : null } }); s.frame(x, y); assert.match(says(), /with All signals at 90\.At a steady pace, All signals would not read much above 83 by then, however high the price\.$/); s.frame(s.x(4200), s.y(0.7)); assert.ok(!says().includes('steady'));
+  const s = stand(), x = s.x(4150), y = s.y(0.9); Object.assign(s.page, { ahead: { fallsShort: (m: { was: number }, v: number) => m.was === 1400 && v === 0.9 ? 0.834 : null } }); s.frame(x, y); assert.match(says(), /All signals90At a steady pace, All signals would not read much above 83 by then, however high the price\.$/); s.frame(s.x(4200), s.y(0.7)); assert.ok(!says().includes('steady'));
 }));
 test('a mark whose day lies out of sight is gone to, with the time it is counted over; one in sight is not', () => withPage(() => {
   const s = stand(), m = s.marks.marks.find(q => q.on === 4150)!; s.frame(); s.marks.show(m); assert.equal(s.went.length, 0); s.view.t1 = FROM + 3300 * DAY; s.marks.show(m); assert.equal(s.went.length, 1); assert.ok(s.view.t1 >= FROM + 4151 * DAY);
@@ -99,6 +99,11 @@ test('rings beyond the plot’s end have a word there, and a press on it goes to
   const free = stand(3400, 900), near = stand(3400, 900, false, { 1900: 0.95 }); assert.deepEqual(free.lay().tags.map(q => q.y), [TOP + 1]); assert.ok(near.lay().dots.some(d => d.again && d.m.on === 3350)); assert.deepEqual(near.lay().tags.map(q => q.y), [(TOP + FOOT) / 2 - 7.5]);
   // With a short stretch in view it takes in the whole time they are counted over; far in the past there is no word.
   const q = stand(); q.view.t0 = FROM + 3150 * DAY; q.view.t1 = FROM + 3340 * DAY; const [t] = q.lay().tags; q.frame(); q.marks.press(t!.x + 5, t!.y + 5, true); assert.ok(q.x(3250) > 0 && q.x(4200) < W); q.view.t0 = FROM; q.view.t1 = FROM + 2000 * DAY; assert.deepEqual(q.lay().tags, []);
+}));
+test('what would lie under the bells at the right end counts as out of sight: its word stands left of them, and a press on it brings the ring there too', () => withPage(() => {
+  const s = stand(4300), chart = s.page.chart as { bells?: { room: number } }, clear = s.lay(); assert.ok(clear.dots.some(d => d.m.on === 4200 && d.again)); assert.deepEqual(clear.tags, []);
+  const room = Math.ceil(W - s.x(4200)) + 6; chart.bells = { room }; const held = s.lay(); assert.ok(!held.dots.some(d => d.m.on === 4200 && d.again)); const [tag] = held.tags; assert.ok(tag && tag.x + tag.w <= W - room); for (const q of held.words) assert.ok(q.x + q.w <= W - room, q.text);
+  s.frame(); assert.equal(s.marks.press(tag.x + 5, tag.y + 5, false), true); assert.ok(s.x(4200) < W - room - 13, `${s.x(4200)}`); assert.deepEqual(s.lay().tags, []);
 }));
 test('years: rings on each other share a word, and one without a free side has none', () => {
   const wide = (q: string): number => q.length * 6, room = { x: 0, y: 0, w: 400, h: 60 }, at = (x: number, y: number, year: number) => ({ x, y, year, sides: ['left', 'right', 'over', 'under'] as const }), texts = (q: ReturnType<typeof placeYears>): string[] => q.map(w => w.text), ring = (x: number, y: number) => ({ x: x - 5, y: y - 5, w: 10, h: 10 });

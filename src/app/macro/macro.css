@@ -12,6 +12,8 @@
 /* The switch's deck is as large as the live view's own, however much this bar is drawn in to fit: the knob does not jump when the bars change places. */
 .macro > .toolbar.cockpit > .deck-view { zoom: calc(var(--mc-view-zoom, 1) / var(--bar-zoom, 1)); }
 .macro > .toolbar.cockpit > .deck-view > .mc-views { flex: none; height: var(--mc-views, 46px); }
+/* In several lines the decks of keys share the room their line has left; the dials keep their size. */
+.macro > .toolbar.cockpit.wrapped > :is(.deck-view, .deck-mc-all, .deck-mc-compass, .deck-mc-horizon) { flex: none; }
 /* The drawing tools, and beside them (over them on a phone) one place that the chart and the fold share. */
 .mc-stage { position: relative; z-index: 40; flex: 1 1 auto; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / auto minmax(0, 1fr); background: var(--bg); }
 .mc-stage > .mc-rail { grid-area: 1 / 1; }
@@ -26,11 +28,12 @@
 .toolbar.mc-bar .mc-inst { padding-right: 1px; }
 .mc-bar .mc-inst[hidden], .mc-bar > .deck[hidden] { display: none; }
 .mc-insts { display: grid; grid-auto-flow: column; grid-template-rows: auto auto; gap: 3px; }
-/* The page's own deck: Plus and the Guide in equal parts of their row, unless a language's word needs more, and the camera a small square. */
-.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row:first-of-type { display: flex; }
-.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row:first-of-type > :not(.icon-btn) { flex: 1 1 0; width: auto; min-width: max-content; }
-.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row:first-of-type > .icon-btn { flex: none; width: 24px; min-height: 0; }
-.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row:last-of-type { grid-template-columns: auto minmax(0, 1fr); }
+/* A lone last instrument: both rows, its meter as large as its neighbours' windows, its name and lamp under it. */
+.mc-insts > .mc-tall { grid-row: 1 / span 2; flex-direction: column-reverse; justify-content: center; gap: 2px; min-width: 64px; } .mc-tall > .mc-gauge.key { width: 46px; height: 29px; }
+/* The page's own deck: Plus and the Guide in equal parts of their row, unless a language's word needs more; under them the course, and the camera a small square. */
+.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row { display: flex; }
+.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row > :not(.icon-btn) { flex: 1 1 0; width: auto; min-width: max-content; }
+.toolbar.cockpit.mc-bar .deck-tools.mc-own .deck-row > .icon-btn { flex: none; width: 24px; min-height: 0; }
 /* The panel of lamps: a recessed plate with a cell for every indicator. */
 .toolbar.mc-bar .mc-lamps { height: auto; display: inline-flex; align-items: center; justify-content: center; min-height: 0; padding: 0 5px; background: var(--bg); border: 1px solid var(--line); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .22); }
 .mc-bar .mc-lamps:hover { border-color: var(--accent); }
@@ -81,9 +84,11 @@
 :is(.deck-mc-compass, .deck-mc-horizon) > .deck-row { flex: 1 1 auto; align-items: stretch; }
 :is(.deck-mc-compass, .deck-mc-horizon) .split { display: flex; align-items: stretch; } .toolbar :is(.deck-mc-compass, .deck-mc-horizon) .split > .split-cfg { height: auto; }
 /* The lamp stands beside the reading, under the window, which has the key's whole width: no lamp's own rule may keep room for it on the left. */
+.toolbar.mc-bar .mc-tall { height: auto; padding: 2px 4px; line-height: 1.15; }
 .toolbar.mc-bar :is(.mc-compass, .mc-horizon, .mc-all) { height: auto; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 64px; padding: 2px 4px; line-height: 1.15; }
-:root:not([data-bar="compact"]) .toolbar.cockpit.mc-bar .led-btn:is(.mc-compass, .mc-horizon, .mc-all) { padding: 2px 4px; }
-:root:not([data-bar="compact"]) .toolbar.mc-bar :is(.mc-compass, .mc-horizon, .mc-all)::before { translate: 0 12px; } :is(.mc-compass, .mc-horizon, .mc-hz-draw).locked::before { display: none; }
+:root:not([data-bar="compact"]) .toolbar.cockpit.mc-bar .led-btn:is(.mc-compass, .mc-horizon, .mc-all, .mc-tall) { padding: 2px 4px; }
+:root:not([data-bar="compact"]) .toolbar.mc-bar :is(.mc-compass, .mc-horizon, .mc-all, .mc-tall)::before { translate: 0 12px; } :is(.mc-compass, .mc-horizon, .mc-hz-draw).locked::before { display: none; }
+.mc-bar .mc-tall > span { margin-left: 11px; }
 .mc-bar :is(.mc-compass, .mc-horizon, .mc-all) > b { margin-left: 11px; font-size: 13px; font-variant-numeric: tabular-nums; }
 :is(.mc-compass, .mc-horizon) > .plus-tag { margin-left: 0; } :is(.mc-compass, .mc-horizon) > [hidden] { display: none; }
 /* Without a pass there is nothing to set. */
@@ -105,8 +110,8 @@
 html[data-bar="compact"] .mc-hz-pair > .mc-hz-draw { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; } html[data-bar="compact"] .mc-hz-pair > button.help { width: 40px; height: auto; margin: 0; } html[data-bar="compact"] .mc-hz-pair > button.help::before { inset: 0; width: 12px; height: 18px; margin: auto; -webkit-mask-size: contain; mask-size: contain; }
 .mc-cname { display: none; }
 /* The bevelled frame gives every key of a bar one height; these two are as tall as their deck. */
-:root[data-frame="bevel"]:not([data-bar="compact"]) .toolbar.mc-bar :is(.mc-lamps, .mc-compass, .mc-horizon, .mc-all) { height: auto; }
-:root[data-frame="bevel"]:not([data-bar="compact"]) .toolbar.mc-bar :is(.mc-compass, .mc-horizon, .mc-all) { padding: 2px 4px; } :root[data-frame="bevel"]:not([data-bar="compact"]) .mc-bar :is(.mc-compass, .mc-horizon, .mc-all) > b { margin-left: 16px; }
+:root[data-frame="bevel"]:not([data-bar="compact"]) .toolbar.mc-bar :is(.mc-lamps, .mc-compass, .mc-horizon, .mc-all, .mc-tall) { height: auto; }
+:root[data-frame="bevel"]:not([data-bar="compact"]) .toolbar.mc-bar :is(.mc-compass, .mc-horizon, .mc-all, .mc-tall) { padding: 2px 4px; } :root[data-frame="bevel"]:not([data-bar="compact"]) .mc-bar :is(.mc-compass > b, .mc-horizon > b, .mc-all > b, .mc-tall > span) { margin-left: 16px; }
 /* On a phone the lamp is at the left again. All signals have no name there: beside their figure the word for the end of the scale it is at says what it is of. */
 .mc-word { display: none; }
 html[data-bar="compact"] .mc-bar .mc-swipe > :is(.mc-compass, .mc-horizon, .mc-all) { flex-direction: row; gap: 7px; min-width: 0; padding: 0 10px 0 22px; } html[data-bar="compact"] .mc-bar .mc-swipe > :is(.mc-compass, .mc-horizon).locked { padding: 0 10px; } html[data-bar="compact"] .mc-bar .mc-swipe > .mc-all { gap: 4px; padding: 0 5px 0 17px; } html[data-bar="compact"] .mc-swipe > .mc-all::before { left: 5px; }
@@ -218,6 +223,14 @@ html[data-bar="compact"] .mc-bar .mc-swipe > .mc-lamps { height: 38px; padding: 
 .mc-lines[hidden] { display: none; }
 :is(.mc-line, .mc-hz) { display: inline-flex; align-items: center; gap: 6px; padding: 1px 4px 1px 2px; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--bg) 72%, transparent); }
 .mc-line.early { opacity: .62; }
+/* The person's own scripts: a row for each that draws over the price, its sentence where it could not run, and the tables they fill under all the rows. */
+.mc-own-line { max-width: 100%; } .mc-own-line .mc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-own-line .mc-value { display: inline; font-weight: 600; } .mc-own-line .mc-value.runs { font-weight: 400; color: var(--muted); }
+.mc-own-line .mc-value.error { font-weight: 400; color: var(--ask); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-tables { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; align-items: flex-start; } .mc-tables[hidden] { display: none; }
+.mc-table { padding: 6px 9px 7px; border: 1px solid var(--line); border-radius: var(--radius); background: color-mix(in srgb, var(--bg) 86%, transparent); }
+.mc-table > b { display: block; margin-bottom: 3px; font-size: 12px; font-weight: 600; } .mc-table .script-table { width: auto; font-size: 12px; } .mc-table .script-table :is(th, td) { padding-block: 2px; }
+.mc-legend.folded .mc-tables { display: none; }
 .mc-key { display: inline-block; width: 12px; height: 0; border-top: 3px solid var(--key); }
 .mc-key.dashed { border-top-style: dashed; }
 .mc-by { min-height: 0; height: 17px; padding: 0 4px; font-size: 11px; font-weight: 600; }
@@ -292,6 +305,32 @@ html[data-bar="compact"] .mc-legend .mc-reset { height: 26px; }
 /* A line that goes from hollow to full: the price drawn in the strip's colours. */
 .mc-dye { --lone: var(--lone-dye-11); }
 .script-row-tool > .mc-dye[aria-pressed="true"] { color: var(--bg); background: var(--text); border-color: var(--text); }
+
+/* The bells: what a hand takes hold of, over what the chart has drawn there (bell-paint.ts). */
+.mc-bells { position: absolute; inset: 0; pointer-events: none; }
+.mc-bell-hand { position: absolute; pointer-events: auto; cursor: ns-resize; touch-action: none; border-radius: 3px; }
+/* A finger takes it from a little beside it. */
+html[data-layout^="phone"] .mc-bell-hand::before { content: ""; position: absolute; inset: -2px -8px -2px -9px; }
+.mc-bell-hand[hidden] { display: none; }
+.mc-bell-hand:not([data-hand]):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } .mc-bell-hand[data-hand]:focus-visible { outline: none; }
+/* A bell as a picture: hollow, and full where it is on. */
+.mc-bell-pic { flex: none; width: 15px; height: 16.5px; overflow: visible; } .mc-bell-pic path { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; stroke-linecap: round; }
+:is([aria-pressed="true"], .full) > .mc-bell-pic path:first-child { fill: currentColor; }
+.script-row-tool > .mc-belling[aria-pressed="true"] { opacity: 1; }
+.mc-belling[data-untold="yes"] { opacity: 1; } .mc-belling[data-untold="yes"]::after { content: ""; position: absolute; right: -2px; top: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--caution); }
+.mc-belled { display: inline-flex; align-items: center; gap: 6px; } .mc-belled > .mc-bell-pic { width: 12px; height: 13px; }
+
+/* The list of the bells (bells-card.ts): a bell to press, its words, and a window that is coloured where it rings. */
+.panel-tools.mc-bl-head { flex-wrap: nowrap; gap: 12px; } .mc-bl-head > button { flex: none; min-width: 60px; } .mc-bl-looked { flex: 1 1 0; min-width: 0; margin: 0; font-size: 12px; line-height: 1.35; color: var(--muted); }
+.mc-bl h4 { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; } .mc-bl-day { font-weight: 400; color: var(--muted); letter-spacing: 0; text-transform: none; }
+.mc-bl-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; padding: 6px 4px 6px 0; border-radius: 3px; } .mc-bl-row + .mc-bl-row { border-top: 1px solid var(--line); } .mc-bl-row:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.mc-bl-bell { align-self: stretch; padding: 0; min-height: 32px; color: var(--muted); } .mc-bl-bell[aria-pressed="true"], .mc-bl-bell:hover { color: var(--ink); }
+.mc-bl-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 24px; font-size: 13px; } .mc-bl-what > p { margin: 2px 0 0; font-size: 12px; line-height: 1.35; color: var(--muted); } .mc-bl-what > p.mc-bl-often { color: var(--text); } .mc-bl-often > span { display: inline-block; }
+.mc-bl-steps { display: inline-flex; gap: 3px; } .mc-bl-step { width: 26px; height: 22px; min-height: 0; padding: 0; }
+.mc-bl-dial { display: block; } .mc-gauge.mc-ringdial { display: block; width: 62px; height: 40px; } .mc-gauge.mc-ringdial .mc-ends { stroke-width: 5; }
+.mc-bl-news { margin: 0 0 8px; padding: 0 9px 8px; border: 1px solid var(--caution); border-radius: 3px; } .mc-bl-news > p { display: grid; grid-template-columns: 15px minmax(0, 1fr); gap: 0 8px; margin: 6px 0 0; font-size: 12px; line-height: 1.4; } .mc-bl-news > p > .mc-bell-pic { grid-row: 1 / 3; color: var(--ink); margin-top: 1px; } .mc-bl-news .mc-bell-pic path:first-child { fill: currentColor; }
+.mc-bl-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 6px; font-size: 11px; color: var(--muted); } .mc-bl-key > span { display: inline-flex; align-items: center; gap: 5px; } .mc-bl-key .mc-bell-pic { width: 12px; height: 13px; }
+html[data-layout^="phone"] .mc-bl-row { grid-template-columns: 44px minmax(0, 1fr) auto; } html[data-layout^="phone"] .mc-bl-bell { min-height: 44px; } html[data-layout^="phone"] .mc-bl-step { width: 44px; height: 36px; }
 
 /* Replay: the live map's own bar, with a slider over the years. */
 .mc-chart .mc-replay { position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 5px 9px; font-size: 11px; color: var(--text); background: var(--face, var(--panel)); border: 1px solid var(--edge, var(--line)); border-radius: var(--radius); }

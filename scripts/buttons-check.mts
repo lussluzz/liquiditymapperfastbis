@@ -38,6 +38,7 @@ const KEPT: readonly { readonly button: string; readonly asks: 'none' | 'height'
   { button: '.bar-expand', asks: 'height', why: 'a strip as wide as the bar, its arrow at the end where the one that folds it is' },
   { button: '.dock-tile', asks: 'none', why: 'the dock\'s drawings stand on one line, as they do over its words' },
   { button: '.fig-play, .replay-play', asks: 'height', why: 'a triangle stands by its weight, right of the middle of its box' },
+  { button: '.ph-answer', asks: 'none', why: 'words: a dash is the answer of a panel that has no figures yet' },
 ];
 
 interface Place { readonly name: string; readonly go?: string; readonly wait?: number; /** Then every button in here is pressed, one after the other. */ readonly press?: string }
@@ -77,6 +78,7 @@ const VISITS: readonly Visit[] = [
   { name: 'Macro', places: [{ name: 'the chart', ...macro, press: `${ALL}:not(.mc-rail *)` }] },
   { name: 'the tools of Macro', places: [
     { name: 'the chart', ...macro, press: '.mc-rail button' },
+    { name: 'the list of the bells', go: `check.press('.mc-belling')`, wait: 900 },
     { name: 'the Compass and the Horizon', go: `views.page.compass.set({ on: true }); views.page.horizon.show()`, wait: 1200 },
     { name: 'the tour', go: `void views.page.tour.take()`, wait: 2400 },
     { name: 'the course', go: `void views.page.course.take()`, wait: 2400 },

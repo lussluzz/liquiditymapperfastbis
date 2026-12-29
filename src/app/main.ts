@@ -158,6 +158,7 @@ import './chrome/panels.css';
 import './chrome/dialogs.css';
 import './chrome/panes.css';
 import './pane-head.css';
+import './panes/book.css';
 import './chrome/studio.css';
 import './chrome/studio-preview.css';
 import { onNicknames } from './trader-names.ts';
@@ -294,9 +295,9 @@ async function main(): Promise<void> {
   const daily: DailyFiles = { levelsUrl: liqLevelsUrl, near: name => loopbackPage(location.hostname) ? `macro/${name}.json` : null };
   const views = new ViewSwitch({
     store, coin: () => currentCoin().coin, setCoin: switchCoin, bar: toolbar.root, main, rest: [dock.root], foot: () => statusbar.root.offsetHeight,
-    covered: () => { coverPanes(); }, changed: () => { dock.onChange(dock.tab); }, barsMoved: () => { glass.moved(); }, guide: section => showGuide(section ?? 'macro-tour'), appearance: () => toolbar.openAppearance(), tours: new URLSearchParams(location.search).get('tour') !== '0',
+    covered: () => { coverPanes(); }, changed: () => { dock.onChange(dock.tab); }, barsMoved: () => { glass.moved(); }, chime: () => { alerts.bell(); }, guide: section => showGuide(section ?? 'macro-tour'), appearance: () => toolbar.openAppearance(), tours: new URLSearchParams(location.search).get('tour') !== '0',
     // The Compass is everyone's and Horizon a membership's, both from the service that serves the levels; on this computer a file beside the page stands in where that has none.
-    daily, members: plusTiers() ? { ...daily, pass: (now, ent) => plusPass(now, ent), refused: pass => { plus().refused(pass); }, listen: told => { plus().subscribe(told); }, seePlus: (at, section = COMPASS_SECTION) => { togglePlus(at, section); } } : null,
+    scripts: () => script, daily, members: plusTiers() ? { ...daily, pass: (now, ent) => plusPass(now, ent), refused: pass => { plus().refused(pass); }, listen: told => { plus().subscribe(told); }, seePlus: (at, section = COMPASS_SECTION) => { togglePlus(at, section); } } : null,
     window: () => { const box = heat.gl.canvas.getBoundingClientRect(), mark = store.state.mark.price, y = heat.view.yOf(mark, heat.plotH); return { t0: heat.view.t0, t1: heat.view.t1, mark, box, y: box.top + Math.min(heat.plotH, Math.max(0, Number.isFinite(y) ? y : heat.plotH / 2)) }; },
   });
   const inMacro = (): boolean => views.now === 'macro';
@@ -853,7 +854,7 @@ async function main(): Promise<void> {
   // none (a phone's Tape): read beside them, its hours held the server and the page's connections and the map came seconds later.
   const mapFirst = Promise.race([hub.columnsArrived, new Promise<void>(resolve => setTimeout(resolve, 15_000))]);
   const alerts = new Alerts(store, hub.flow, sounds.engine, Date.now, (ids, from) => { void hub.ensureFlow(ids, from); }, (ids, from, to) => mapFirst.then(() => hub.source.columns(ids, from, to, 60_000)));
-  toolbar.attachAlerts(alerts); alerts.start();
+  toolbar.attachAlerts(alerts); alerts.start(); views.ring();
   // Notify (notify/): the alerts as a pop-up on this computer and as messages to a phone, sent by this tab while it holds the coin's role.
   const notify = new Notify(currentCoin().coin, () => store.state.mark.price);
   alerts.out = notify;
@@ -1382,7 +1383,7 @@ async function main(): Promise<void> {
     if (shape !== tableShape) { tableShape = shape; arrange.setPaneHeight('bars', tableHeight(state.barStats, state.barStatOptions)); }
     if (changed.has('barStatOptions') || changed.has('footprint') || changed.has('barStats') || changed.has('phoneStats') || changed.has('sounds')) bars.refresh();
     if (changed.has('sizeBars') || changed.has('sizesTable') || changed.has('footprint')) sizes.settingsChanged();
-    if (changed.has('grouping') || changed.has('ladderMode') || changed.has('ladderShow') || changed.has('ladderCurves') || changed.has('cvd') || changed.has('pullStack') || changed.has('ladderVenue') || changed.has('ladderVenues') || changed.has('disabledVenues') || changed.has('scope')) { ladder.invalidate(); ladder.syncControls(); }
+    if (changed.has('grouping') || changed.has('bookViews') || changed.has('bookReach') || changed.has('ladderMode') || changed.has('ladderShow') || changed.has('ladderCurves') || changed.has('cvd') || changed.has('pullStack') || changed.has('ladderVenue') || changed.has('ladderVenues') || changed.has('disabledVenues') || changed.has('scope')) { ladder.invalidate(); ladder.syncControls(); }
     if (changed.has('range')) {
       // A drag that goes on moves only its box and its size tag, which are the map's pointer layer, and the bands across the panes; its first and
       // last moves draw the map whole (a volume profile column shades the selection made on it). Each move drew the whole map, 31-36 % of a drag
@@ -1471,7 +1472,7 @@ async function main(): Promise<void> {
     const offer = (): void => { if (inMacro() || (!toolbar.inviteToTour() && ++asked < 12)) window.setTimeout(offer, 5_000); };
     window.setTimeout(offer, 2500);
   }
-  (window as unknown as { __hlm: unknown }).__hlm = { store, hub, heat, ladder, cvd, candle, sounds, alerts, glass, script, update, notify, draw, views, ...(positions ? { positions } : {}), ...(inner ? { inner } : {}) };
+  (window as unknown as { __hlm: unknown }).__hlm = { store, hub, heat, liq, ladder, cvd, candle, sounds, alerts, glass, script, update, notify, draw, views, ...(positions ? { positions } : {}), ...(inner ? { inner } : {}) };
 }
 
 main().catch(error => {

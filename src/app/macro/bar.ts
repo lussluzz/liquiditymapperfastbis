@@ -51,6 +51,10 @@ export interface BarHost {
   valueFold(): boolean;
   foldMenu(at: HTMLElement): void; costMenu(at: HTMLElement): void; marksMenu(at: HTMLElement): void; magnetMenu(at: HTMLElement): void;
   toggleDraw(): void; drawing(): boolean;
+  /** The list of the bells. */
+  bells(at: HTMLElement): void;
+  /** The person's own scripts: open their panel, and whether one runs on this chart. */
+  scripts(at: HTMLElement): void; scripted(): boolean;
   myData(at: HTMLElement): void; guide(): void; course(): void;
   /** Open the page's screenshot tool, and the page's Plus key as this bar has it: the same one each time, null where Plus is not offered. */
   shoot(): void; plus(): HTMLElement | null;
@@ -137,6 +141,8 @@ const deck = (id: string, title: string, ...rows: HTMLElement[][]): HTMLElement 
   const box = el('fieldset', { class: `deck deck-mc-${id}` }, el('legend', { textContent: title }), ...rows.filter(r => r.length).map(r => el('div', { class: 'deck-row' }, ...r)));
   box.dataset.deck = `mc-${id}`; return box;
 };
+/** Its two rows end at the same place: each key takes a share of what its row lacks (`deck-flush`, styles.css). */
+const even = (box: HTMLElement): HTMLElement => { box.classList.add('deck-flush'); return box; };
 
 export class MacroBar {
   readonly root = el('div', { class: 'toolbar mc-bar' });
@@ -145,7 +151,7 @@ export class MacroBar {
   /** The keys that open the window of coins: on a phone the coin's own; on a computer one beside the first coins for all the others, and one that says what the price is divided by. They outlast the bar's being built again, since that window hangs from them. */
   readonly #face = this.#opener(t('Choose a coin, or divide one by another')); readonly #more = this.#opener(t('More coins with a long history')); readonly #by = this.#opener(t('Divide the price by another coin, as in ETH/BTC'));
   #grains = new Map<string, HTMLButtonElement>(); #spans = new Map<SpanChoice, HTMLButtonElement>();
-  #log?: HTMLButtonElement; #fold?: HTMLButtonElement; #replay?: HTMLButtonElement; #cost?: HTMLButtonElement; #draw?: HTMLButtonElement; #magnet?: HTMLButtonElement; #pen?: HTMLButtonElement; #guide?: HTMLButtonElement;
+  #log?: HTMLButtonElement; #fold?: HTMLButtonElement; #replay?: HTMLButtonElement; #cost?: HTMLButtonElement; #draw?: HTMLButtonElement; #magnet?: HTMLButtonElement; #scripts?: HTMLButtonElement; #pen?: HTMLButtonElement; #guide?: HTMLButtonElement;
   readonly #lamps: LampPanel;
   /** The instrument under the pointer: what its card says follows the day. */
   #under = '';
@@ -185,6 +191,7 @@ export class MacroBar {
     this.#fold = this.#key(t('Fold'), t('Lay the cycles over one another to compare them at the same age'), () => h.set({ fold: h.state().fold ? '' : 'halving' }), 'led-btn');
     this.#replay = this.#key(t('Replay'), t('Go back to any day and see only what was known then: the chart, the coins’ cost and every gauge'), () => h.toggleReplay(), 'led-btn');
     this.#cost = this.#key(t('Coins’ cost'), t('Where every existing coin last moved, by price, behind the candles and in the column at the right'), () => h.set({ holders: h.state().holders === 'off' ? 'all' : 'off' }), 'led-btn');
+    this.#scripts = this.#key(t('Scripts'), t('Your own indicators: write them, or start from an example'), b => h.scripts(b), 'led-btn');
     this.#draw = this.#key(t('Draw'), t('The drawing tools on the left side'), () => h.toggleDraw(), 'led-btn');
     this.#magnet = this.#key(t('Magnet'), t('A point you draw snaps to a nearby high, low or line, to the exact day, even on monthly candles'), () => { const d = h.state().draw; h.set({ draw: { ...d, magnet: d.magnet === 'off' ? 'weak' : 'off' } }); }, 'led-btn');
   }
@@ -197,12 +204,16 @@ export class MacroBar {
     // What it is divided by stays when another coin is pressed, so that one pair after another is a press each.
     const coins = MACRO_COINS.slice(0, COIN_KEYS).map(c => { const b = this.#key(c, t('Show {coin}', { coin: c }), () => h.setCoin(dividedBy(c, partsOf(h.coin())[1], measureOf(h.coin())))); this.#coins.set(c, b); return b; });
     const grain = (id: Grain | 'auto', label: string, tip: string): HTMLButtonElement => { const b = this.#key(label, tip, () => h.set({ grain: id })); this.#grains.set(id, b); return b; };
+    // Each deck's two rows hold keys of about the same width together, so that a deck is a block without a ragged edge, whatever the language.
+    const marks = this.#key(t('Marks'), t('Great highs and lows by name, halvings, and days when old coins moved'), b => h.marksMenu(b)), fold = this.#split(this.#fold!, t('Fold'), at => h.foldMenu(at));
     const decks: HTMLElement[] = [
       viewDeck(h.knob()),
-      deck('market', t('Market'), [el('div', { class: 'seg' }, ...coins.slice(0, COIN_KEYS / 2)), this.#more], [el('div', { class: 'seg' }, ...coins.slice(COIN_KEYS / 2)), this.#by]),
-      deck('time', t('Time'), [el('div', { class: 'seg' }, grain('auto', t('Auto'), t('Candle length adjusts to the zoom: months, weeks, then days')), grain('day', t('D'), t('A candle a day')), grain('week', t('W'), t('A candle a week, starting Monday')), grain('month', t('M'), t('A candle a month')))], [this.#spanKeys()]),
-      deck('chart', t('Chart'), [this.#log!, this.#split(this.#fold!, t('Fold'), at => h.foldMenu(at)), this.#key(t('Marks'), t('Great highs and lows by name, halvings, and days when old coins moved'), b => h.marksMenu(b))], [this.#replay!, ...(chain ? [this.#split(this.#cost!, t('Coins’ cost'), at => h.costMenu(at))] : [])]),
-      deck('draw', t('Drawing'), [this.#draw!], [this.#split(this.#magnet!, t('Magnet'), at => h.magnetMenu(at))]),
+      even(deck('market', t('Market'), [el('div', { class: 'seg' }, ...coins.slice(0, COIN_KEYS / 2)), this.#more], [el('div', { class: 'seg' }, ...coins.slice(COIN_KEYS / 2)), this.#by])),
+      even(deck('time', t('Time'), [el('div', { class: 'seg' }, grain('auto', t('Auto'), t('Candle length adjusts to the zoom: months, weeks, then days')), grain('day', t('D'), t('A candle a day')), grain('week', t('W'), t('A candle a week, starting Monday')), grain('month', t('M'), t('A candle a month')))], [this.#spanKeys()])),
+      even(chain ? deck('chart', t('Chart'), [this.#log!, fold, marks], [this.#replay!, this.#split(this.#cost!, t('Coins’ cost'), at => h.costMenu(at))]) : deck('chart', t('Chart'), [this.#log!, fold], [this.#replay!, marks])),
+      even(deck('draw', t('Drawing'), [this.#draw!], [this.#split(this.#magnet!, t('Magnet'), at => h.magnetMenu(at))])),
+      // What one makes here beside the drawings: the scripts, and all of it to take away.
+      even(deck('yours', tc('Yours', 'what you make here'), [this.#scripts!], [this.#key(t('My data'), t('Everything you made here: save it, copy it, bring it back'), b => h.myData(b))])),
     ];
     for (const g of GROUPS) {
       const ids = this.#pinned(coin).filter(id => indicator(id)!.group === g); if (!ids.length) continue;
@@ -211,12 +222,11 @@ export class MacroBar {
     const all = h.all(); decks.push(deck('all', t('All {n}', { n: this.#lamps.all }), [this.#lamps.root, ...(all ? [all] : [])])); const compass = h.compass();
     if (compass) decks.push(deck('compass', t('Compass'), [this.#split(compass as HTMLButtonElement, t('Compass'), at => h.compassCard(at))]));
     const horizon = h.horizon?.(); horizon?.turn(); this.#far = horizon ? deck('horizon', t('Horizon'), [el('span', { class: 'split' }, horizon.button, horizon.more)]) : null; if (this.#far) decks.push(this.#far);
-    // The page's own deck: Plus and the Guide where the live view's bar has them, the camera beside them, and under them what is made here and the course.
-    // The narrow keys share a row, so the deck is no wider for having them and takes no room from the instruments.
+    // The page's own deck: Plus and the Guide where the live view's bar has them, and under them the course and the camera.
     const plus = h.plus() ?? null;
     decks.push(el('fieldset', { class: 'deck deck-tools mc-own' }, el('legend', { class: 'tools-legend' }, el('span', { class: 'lmf-plate', textContent: 'LMF', tip: 'LiquidityMapperFast', ariaLabel: 'LiquidityMapperFast' }), el('span', { class: 'tools-legend-rule', ariaHidden: 'true' })),
-      el('div', { class: 'deck-row' }, ...(plus ? [plus] : []), this.#guide = this.#key(t('Guide'), t('What the Macro view shows, how to use it, and the tour'), () => h.guide()), shotKey(() => h.shoot())),
-      el('div', { class: 'deck-row' }, this.#key(t('My data'), t('Everything you made here: save it, copy it, bring it back'), b => h.myData(b)), this.#key(t('Course'), t('Test what many people believe about Bitcoin, right on this chart'), () => h.course(), 'tour-btn'))));
+      el('div', { class: 'deck-row' }, ...(plus ? [plus] : []), this.#guide = this.#key(t('Guide'), t('What the Macro view shows, how to use it, and the tour'), () => h.guide())),
+      el('div', { class: 'deck-row' }, this.#key(t('Course'), t('Test what many people believe about Bitcoin, right on this chart'), () => h.course(), 'tour-btn'), shotKey(() => h.shoot()))));
     this.root.replaceChildren(...decks);
   }
 
@@ -245,7 +255,7 @@ export class MacroBar {
         heading(t('Candles')), segmented([['auto', t('Auto')], ['day', t('Day')], ['week', t('Week')], ['month', t('Month')]], s.grain, v => { h.set({ grain: v as Grain | 'auto' }); at.click(); }),
         heading(t('Fold')), segmented([['', t('Off')], ...(chain ? [['halving', t('Halvings')] as [string, string]] : []), ['top', t('Highs')], ['low', t('Lows')], ...(h.valueFold() ? [['value', tc('Value', 'a zone of the Compass')] as [string, string]] : [])], s.fold, v => { h.set({ fold: v as '' | FoldBy }); at.click(); }),
         heading(t('Drawing')), row(this.#draw!, this.#split(this.#magnet!, t('Magnet'), a => h.magnetMenu(a))),
-        heading(tc('Yours', 'what you make here')), row(this.#key(t('My data'), '', b => h.myData(b)), this.#key(t('Screenshot'), '', () => { closePanel(); requestAnimationFrame(() => requestAnimationFrame(() => h.shoot())); }), this.#key(t('Guide'), '', () => h.guide()), this.#key(t('Course'), '', () => { closePanel(); h.course(); }, 'tour-btn'), this.#key(t('Appearance'), '', () => { closePanel(); h.appearance(); })));
+        heading(tc('Yours', 'what you make here')), row(...(chain ? [this.#key(t('Bells'), '', b => h.bells(b))] : []), this.#scripts!, this.#key(t('My data'), '', b => h.myData(b)), this.#key(t('Screenshot'), '', () => { closePanel(); requestAnimationFrame(() => requestAnimationFrame(() => h.shoot())); }), this.#key(t('Guide'), '', () => h.guide()), this.#key(t('Course'), '', () => { closePanel(); h.course(); }, 'tour-btn'), this.#key(t('Appearance'), '', () => { closePanel(); h.appearance(); })));
     });
   }
 
@@ -257,7 +267,7 @@ export class MacroBar {
     const [shown, by] = partsOf(coin), say = (b: HTMLButtonElement, text: string, on: boolean): void => { if (b.textContent !== text) b.textContent = text; b.classList.toggle('on', on); };
     const own = this.#coins.has(shown as Coin); for (const [c, b] of this.#coins) b.classList.toggle('on', c === shown); say(this.#more, own ? t('More') : shown, !own); const full = nameOf(coin).replace(' / ', '/'), name = full.length > 13 ? full.replaceAll(' cap', '\u00a0cap').replace('/', ' / ') : full, cap = full.includes(' cap'); say(this.#by, `${cap ? 'cap ' : ''}/ ${by ?? (isShare(shown) ? '–' : 'USD')}`, by !== null || cap); say(this.#face, name, false); for (const [cls, over] of [['mc-two', 5], ['mc-long', 9], ['mc-longest', 13]] as const) this.#face.classList.toggle(cls, name.length > over);
     for (const [g, b] of this.#grains) b.classList.toggle('on', g === s.grain);
-    lamp(this.#log, s.scale === 'log'); lamp(this.#fold, s.fold !== ''); lamp(this.#replay, h.replaying()); lamp(this.#cost, s.holders !== 'off'); lamp(this.#draw, h.drawing()); lamp(this.#pen, h.drawing()); lamp(this.#magnet, s.draw.magnet !== 'off');
+    lamp(this.#log, s.scale === 'log'); lamp(this.#fold, s.fold !== ''); lamp(this.#replay, h.replaying()); lamp(this.#cost, s.holders !== 'off'); lamp(this.#draw, h.drawing()); lamp(this.#pen, h.drawing()); lamp(this.#magnet, s.draw.magnet !== 'off'); lamp(this.#scripts, h.scripted());
     for (const [id, { button }] of this.#inst) { const on = s.on.includes(id); lamp(button, on); button.setAttribute('aria-pressed', String(on)); }
     this.spans(); this.needles();
   }
@@ -284,20 +294,32 @@ export class MacroBar {
     const under = this.#under && this.#inst.get(this.#under); if (under) this.host.hover(this.#under, under.button);
   }
 
-  /**
-   * One line of decks where that can be had: a little smaller first, then without the last instruments pinned (the panel of lamps still holds
-   * them all). A window too narrow even for that lets the decks wrap.
-   */
+  /** The bar at the size its window takes: what must fit is made to (#settle), then the room left over goes to all of it alike, up to its own size. */
   fit(): void {
     const root = this.root; if (!root.clientWidth || compactBar()) { root.style.removeProperty('--bar-zoom'); return; }
+    // Measured with every deck at its own width; where it takes several lines, each of them reaches both edges (`wrapped`, as the live view's: styles.css).
+    root.classList.remove('wrapped'); this.#settle(); const now = Number(root.style.getPropertyValue('--bar-zoom')) || 1, to = (z: number): void => root.style.setProperty('--bar-zoom', z.toFixed(2)), line = this.#line(); root.classList.toggle('wrapped', !line); if (now >= 1 || !line) return;
+    let zoom = now; while (zoom < 0.995) { to(zoom + 0.01); if (!this.#line()) { to(zoom); return; } zoom += 0.01; }
+  }
+  /** In how many lines the decks in sight stand. */
+  #lines(): number { let n = 0, top = -Infinity; for (const d of [...this.root.children] as HTMLElement[]) if (d.offsetWidth > 0 && d.offsetTop > top + 12) { top = d.offsetTop; n++; } return n; }
+  #line(): boolean { return this.#lines() <= 1; }
+  /**
+   * One line of decks where that can be had: a little smaller first, then without the last instruments pinned (the panel of lamps still holds
+   * them all). A window too narrow even for that lets the decks wrap, into two lines and no more.
+   */
+  #settle(): void {
+    const root = this.root;
     const keys = this.#pinned(this.host.coin()).reverse().flatMap(id => { const k = this.#inst.get(id); return k ? [k.button] : []; });
-    const decks = [...root.children] as HTMLElement[], one = (): boolean => { const seen = decks.filter(d => d.offsetWidth > 0), a = seen[0], b = seen[seen.length - 1]; return !a || !b || Math.abs(a.offsetTop - b.offsetTop) < 12; };
-    const show = (away: number): void => { keys.forEach((k, i) => setHidden(k, i < away)); for (const d of decks) { const own = d.querySelectorAll<HTMLElement>('.mc-inst'); if (own.length) setHidden(d, [...own].every(k => k.hidden)); } };
+    const decks = [...root.children] as HTMLElement[], one = (): boolean => this.#line();
+    // The last instrument of a deck with an odd number of them has both rows to itself, as the gauge of all signals has, instead of a hole under it.
+    const show = (away: number): void => { keys.forEach((k, i) => setHidden(k, i < away)); for (const d of decks) { const own = [...d.querySelectorAll<HTMLElement>('.mc-inst')], seen = own.filter(k => !k.hidden); if (!own.length) continue; setHidden(d, !seen.length); for (const k of own) k.classList.toggle('mc-tall', seen.length % 2 === 1 && k === seen.at(-1)); } };
+    const wrap = (): void => { show(away = 0); while (this.#lines() > 2 && away < keys.length) show(++away); };
     let zoom = 1, away = 0; const to = (z: number): void => { zoom = z; root.style.setProperty('--bar-zoom', z.toFixed(2)); }, smaller = (least: number, by = 0.03): void => { while (!one() && zoom > least) to(zoom - by); }, far = this.#far;
     // Horizon's deck comes last: what stands in the bar without it stands there with it, a little smaller where it must be.
-    if (far) setHidden(far, true); to(1); show(0); smaller(0.91); while (!one() && away < keys.length) show(++away); smaller(0.85); if (!one()) show(away = 0); if (!far) return;
+    if (far) setHidden(far, true); to(1); show(0); smaller(0.91); while (!one() && away < keys.length) show(++away); smaller(0.85); if (!one()) wrap(); if (!far) return;
     const was = zoom, line = one(), high = root.offsetHeight, fits = (): boolean => line ? one() : root.offsetHeight <= high; setHidden(far, false); if (fits()) return; if (line) smaller(0.845, 0.01); if (fits()) return;
     // Where that is not enough, a member's last instruments give it their place; whoever has no pass loses nothing for it, and finds it in the guide.
-    if (this.host.horizon?.()?.own) { if (line) { while (!one() && away < keys.length) show(++away); if (!one()) show(0); } } else { setHidden(far, true); to(was); }
+    if (this.host.horizon?.()?.own) { while (!fits() && away < keys.length) show(++away); if (!fits()) wrap(); } else { setHidden(far, true); to(was); }
   }
 }

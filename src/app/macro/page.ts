@@ -20,9 +20,10 @@ import { INDICATORS, WOKE_SERIES, hasFor, indicator, inksOf, leansOf, sinceDay, 
 import { onDays, type ChainSeries, type CostMap, type Part, type PriceFile } from './data.ts';
 import { costOf, loadChain, loadCost, loadMarket, loadPrices, loadSupply, newerChain, newerDays, originsOf } from './load.ts';
 import { knownDay, lastOf, standing, times } from './math.ts';
+import { halvingSays, turnSays } from './turn-card.ts';
 import { turnSizes, turnsOf, type Turn } from './turns.ts';
 import { daysAbove, restOf } from './record.ts';
-import { coinsText, countIn, dayWords, isoDay, multipleText, writtenIn } from './dates.ts';
+import { coinsText, countIn, dayWords, isoDay, macroPrice, multipleText, writtenIn } from './dates.ts';
 import { address } from './address.ts';
 import { openCoins } from './coin-pick.ts';
 import { MOST_ON, MOST_PINS, MacroStore, countedIn, dividedBy, isCoin, measureOf, nameOf, opensOnCoin, pairName, partsOf, type MacroCoin, type MacroSettings } from './state.ts';
@@ -48,6 +49,8 @@ import { AllKey } from './together-key.ts';
 import { openAll } from './together-card.ts';
 import { AllStrip } from './together-strip.ts';
 import { AheadView } from './ahead-view.ts';
+import { BellsView } from './bells-view.ts';
+import type { BellHost } from './bell-watch.ts';
 import type { Grounds } from './ahead.ts';
 import { heatInks, inkOf, placeOver } from './together-map.ts';
 import { MacroDraw } from './draw.ts';
@@ -55,6 +58,8 @@ import { pressed } from './keys.ts';
 import { TourDoor } from './tour/door.ts';
 import { CourseDoor } from './course/door.ts';
 import { macroShot } from './shot.ts';
+import { MacroScripts, type ScriptShelf } from './scripts.ts';
+import { scriptOf } from './script-days.ts';
 import { plusKey } from '../plus/button.ts';
 import { plusPlaced } from '../plus/config.ts';
 import { takePicture } from '../screenshot/button.ts';
@@ -76,13 +81,19 @@ export interface MacroDeps {
   readonly daily: DailyFiles;
   /** What a membership opens here; null on a page that offers none. */
   readonly members: Members | null;
+  /** The person's scripts, which both views have. */
+  scripts(): ScriptShelf;
   /** Whether this view's tour may start by itself the first time the view is opened. */
   readonly tours: boolean;
   /** A bar has come or gone at once: the glass drawn over it is to follow with the next frame. */
   barsMoved(): void;
+  /** What the ringing of this view's bells needs of the page: they ring on either view (bell-watch.ts). */
+  readonly ringing: BellHost;
 }
 /** A source as a price file names it, in the reader's language: an exchange's name stays, the two that say something are translated. */
 const sourceName = (name: string): string => name === 'On-chain estimate' ? t('On-chain estimate') : name === 'Binance, BTC pair' ? t('Binance (BTC pair)') : name;
+/** The last day whose on-chain figures can be all there: they come within the first quarter of an hour after midnight UTC. */
+const chainDay = (): string => isoDay(Date.now() - 15 * 60_000);
 /** An indicator made for the days on the chart: its lines and reading, where each day's reading stood, and the day it was published. */
 export interface Ready { readonly i: Indicator; readonly made: Made; readonly place: Float64Array; readonly since: number }
 
@@ -96,7 +107,7 @@ export class MacroPage {
   readonly settings = new MacroStore(undefined, compactBar());
   readonly tour: TourDoor; readonly course: CourseDoor;
   readonly chart: MacroChart; readonly bar: MacroBar;
-  readonly #legend: Legend; readonly #stripTools: StripTools; readonly #axisKeys: AxisKeys; readonly #cards: Cards; readonly #replay: Replay; readonly #fold: FoldChart; readonly #survived: Survived; readonly #here: HereCard; readonly drawing: MacroDraw; readonly compass: CompassView; readonly horizon: HorizonView; readonly followed: FollowedView; readonly ahead: AheadView; readonly #compassKey: CompassKey; readonly #allKey: AllKey; readonly #allStrip = new AllStrip(this);
+  readonly #legend: Legend; readonly #stripTools: StripTools; readonly #axisKeys: AxisKeys; readonly #cards: Cards; readonly #replay: Replay; readonly #fold: FoldChart; readonly #survived: Survived; readonly #here: HereCard; readonly drawing: MacroDraw; readonly compass: CompassView; readonly horizon: HorizonView; readonly followed: FollowedView; readonly ahead: AheadView; readonly scripts: MacroScripts; readonly #compassKey: CompassKey; readonly #allKey: AllKey; readonly #allStrip = new AllStrip(this); readonly bells: BellsView;
   readonly #stage = el('div', { class: 'mc-stage' });
   #coin: MacroCoin = 'BTC'; #file: PriceFile | null = null; #days: Days = emptyDays(); #cut: Days = emptyDays();
   #chain = new Map<string, ChainSeries>(); #aligned = new Map<string, Float64Array>(); #asked = new Set<string>();
@@ -117,20 +128,22 @@ export class MacroPage {
     const compass = this.compass = new CompassView(this, deps.daily), key = this.#compassKey = new CompassKey(compass, () => this.#palette, () => this.look, at => this.about(COMPASS, at)); this.horizon = new HorizonView(this, deps.members); this.followed = new FollowedView(this); this.ahead = chart.guest = new AheadView(this, compass, this.#allStrip, this.horizon, this.followed); compass.tell(() => key.turn());
     const { horizon } = this, far = new HorizonKey(horizon, () => this.look, at => this.about(HORIZON, at)); horizon.tell(() => far.turn());
     const all = this.#allKey = new AllKey({ look: () => this.look, on: back => this.allOn(back), ahead: () => this.ahead.all, drawn: () => this.settings.state.on.includes(TOGETHER), toggle: () => this.setOn(TOGETHER, !this.settings.state.on.includes(TOGETHER)), about: at => this.about(TOGETHER, at), dayWords: day => dayWords(this.#days.from + day * DAY) }); this.ahead.tell(() => all.turn());
-    this.#legend = new Legend(chart, {
+    this.bells = new BellsView(this, this.#allStrip, deps.ringing);
+    this.scripts = chart.scripts = new MacroScripts(this, deps.scripts()); this.scripts.onChange = () => this.bar.sync();
+    this.#legend = new Legend(chart, { scripts: this.scripts.keys,
       coin: () => nameOf(this.#coin), title: () => nameOf(this.#coin), parts: (first, last, at) => this.#sides(first, last, at), about: (at, id) => this.about(id, at), remove: id => id === COMPASS ? compass.set({ line: false }) : this.settings.set({ on: this.settings.state.on.filter(x => x !== id) }),
       measure: id => this.measure(this.settings.state.measure === id ? '' : id), multiple: (at, id) => this.#multipleMenu(at, id), measuring: () => this.settings.state.measure, home: id => this.sendHome(id), reset: () => this.reset(), light: id => { chart.lit = id ? chart.lines.filter(l => !l.ghost && this.#lineOwner.get(l.id) === id).map(l => l.id) : []; chart.invalidateOver(); }, sources: short => this.#sources(short),
       asOf: () => this.#asOf === null ? null : dayWords(this.#days.from + this.#asOf * DAY), horizon: () => this.horizon.on, folds: () => { this.#say(); this.#place(); chart.invalidate(); },
     });
     this.#axisKeys = new AxisKeys(chart, { state: () => this.settings.state, set: patch => this.settings.set(patch) });
     this.#stripTools = new StripTools(chart, { about: (at, id) => this.about(id, at), remove: id => id === COMPASS ? compass.set({ on: false }) : this.settings.set({ on: this.settings.state.on.filter(x => x !== id) }), tall: id => this.#tall(id, null, true), isTall: id => id in chart.tall,
-      dyes: id => id === TOGETHER, dyed: () => this.settings.state.dyed, dye: () => this.settings.set({ dyed: !this.settings.state.dyed }) });
+      dyes: id => id === TOGETHER, dyed: () => this.settings.state.dyed, dye: () => this.settings.set({ dyed: !this.settings.state.dyed }), rings: id => id === TOGETHER && this.bells.here, ringing: () => this.bells.any, untold: () => this.bells.watch.kept.untold.length > 0, bells: at => this.bells.open(at), scripts: this.scripts.keys });
     chart.onTall = (id, share, done) => this.#tall(id, share, done);
     this.bar = new MacroBar({
       state: () => this.settings.state, set: patch => this.settings.set(patch), palette: () => this.#palette, coin: () => this.#coin, setCoin: c => { void this.choose(c); }, coins: at => openCoins(at, { coin: () => this.#coin, setCoin: c => this.choose(c), has: async () => { const [market, supply] = await Promise.all([loadMarket(), loadSupply()]); return { market: market !== null, cap: supply !== null }; }, begins: () => this.#begins, pairs: () => this.settings.state.pairs, keep: pairs => this.settings.set({ pairs: [...pairs] }) }), knob: () => this.#knob ??= deps.knob(),
       span: to => this.span(to), spanNow: () => this.spanNow(), reading: (id, back) => this.reading(id, back), look: () => this.look, dayWords: () => dayWords(this.#days.from + this.day * DAY), hover: (id, at) => this.#cards.hover(id, at), sayAll: (lines, at) => this.#cards.sayAll(lines, at), open: (id, at) => this.#cards.open(id, at), catalogue: at => this.#cards.catalogue(at),
-      toggleReplay: () => this.#replay.toggle(), replaying: () => this.#replay.on, foldMenu: at => this.#fold.menu(at), valueFold: () => this.#fold.values !== null, costMenu: at => this.#costMenu(at), marksMenu: at => this.#marksMenu(at), magnetMenu: at => this.drawing.magnetMenu(at),
-      toggleDraw: () => this.drawing.toggle(), drawing: () => this.drawing.out, myData: at => openMyData(at), guide: () => this.deps.guide(), course: () => { void this.course.take(); }, shoot: () => this.shoot(), plus: () => plusPlaced() ? this.#plusKey ??= plusKey() : null, appearance: () => this.deps.appearance(), compass: () => compass.offered ? key.button : null, turnCompass: () => key.turn(), compassCard: at => this.about(COMPASS, at),
+      toggleReplay: () => this.#replay.toggle(), replaying: () => this.#replay.on, foldMenu: at => this.#fold.menu(at), valueFold: () => this.#fold.values !== null, costMenu: at => this.#costMenu(at), marksMenu: at => this.#marksMenu(at), magnetMenu: at => this.drawing.magnetMenu(at), scripts: at => this.scripts.open(at), scripted: () => this.scripts.on.length > 0,
+      toggleDraw: () => this.drawing.toggle(), drawing: () => this.drawing.out, bells: at => this.bells.open(at), myData: at => openMyData(at), guide: () => this.deps.guide(), course: () => { void this.course.take(); }, shoot: () => this.shoot(), plus: () => plusPlaced() ? this.#plusKey ??= plusKey() : null, appearance: () => this.deps.appearance(), compass: () => compass.offered ? key.button : null, turnCompass: () => key.turn(), compassCard: at => this.about(COMPASS, at),
       horizon: () => horizon.offered ? far : null, all: () => all.button, turnAll: () => { all.turn(); for (const f of this.#told) f(); },
     });
     this.#shot = macroShot({ chart, folded: () => this.folded ? this.#fold.root : null, course: () => this.course.run?.panel.root ?? null, note: this.#legend.note, said: () => {
@@ -139,7 +152,7 @@ export class MacroPage {
     } });
     // The bar's lamps are drawn as sharp as the chart in a picture of the page.
     sharpens({ resize: () => { /* drawn in the size asked for */ }, paint: () => { if (this.#shown) this.bar.lampsAgain(); } });
-    chart.legend = this.#legend.root; chart.root.append(this.#legend.root, this.#stripTools.root, this.#axisKeys.root, this.#replay.root, this.#survived.root);
+    chart.legend = this.#legend.root; chart.root.append(this.#legend.root, this.#stripTools.root, this.#axisKeys.root, this.bells.root, this.#replay.root, this.#survived.root); chart.bells = this.bells;
     this.#stage.append(this.drawing.rail, chart.root, this.#fold.root); this.root.append(this.bar.root, this.#stage, this.drawing.root);
     chart.onPoint = day => { this.#pointed = day; this.bar.needles(); this.#say(); };
     chart.onView = () => { this.bar.spans(); this.#place(); this.#say(); };
@@ -147,7 +160,7 @@ export class MacroPage {
     chart.onBand = (lo, hi, done) => this.#survived.band(lo, hi, done);
     chart.onPrice = (p, y) => { this.#here.point(p, y); compass.suppose(p); };
     const streaks = new StreakCard(chart.over, q => this.followed.does(this.followed.aim(q))); chart.onAsk = q => { streaks.show(q); this.followed.hint(q ? this.followed.aim(q) : null); };
-    chart.onMark = q => { const i = q.kind === 'born' ? indicator(this.#lineOwner.get(q.id) ?? q.id) : null; streaks.tell(markSays(q, dayWords(this.days.from + q.day * DAY), i ? published(i, true) : ''), q); };
+    chart.onMark = q => { const { days } = this; if (q.turn || q.t !== undefined) { streaks.tell(q.turn ? turnSays(days, q.turn, chart.turns) : halvingSays(days, q.t!), q); return; } const i = q.kind === 'born' ? indicator(this.#lineOwner.get(q.id) ?? q.id) : null; streaks.tell(markSays(q, dayWords(days.from + q.day * DAY), i ? published(i, true) : '', macroPrice(days.c[q.day]!)), q); };
     chart.onClick = (x, y, region, again) => { void this.#click(x, y, region, again); };
     window.addEventListener('keydown', e => { if (this.#shown && pressed(this, e)) e.preventDefault(); });
     this.settings.subscribe((_, changed) => this.#changed(changed));
@@ -195,7 +208,7 @@ export class MacroPage {
   /** What a membership opens here, and how one asks what that is. */
   get members(): Members | null { return this.deps.members; }
   /** The card of an indicator, of the Compass, or of all signals together. */
-  about(id: string, at: HTMLElement): void { if (id === TOGETHER) openAll(this, at); else if (id === HORIZON) openHorizon(this.horizon, this, at); else if (id === COMPASS) openCompass(this.compass, this, at); else this.#cards.open(id, at); }
+  about(id: string, at: HTMLElement): void { const own = scriptOf(id); if (own) this.scripts.keys.explain(at, own); else if (id === TOGETHER) openAll(this, at); else if (id === HORIZON) openHorizon(this.horizon, this, at); else if (id === COMPASS) openCompass(this.compass, this, at); else this.#cards.open(id, at); }
   #inks = new Map<string, Pair>();
   colorOf(i: Indicator): string { return (this.#inks.get(i.id) ?? i.color)[this.#palette.dark ? 1 : 0]; }
   /** The multiple a line is drawn at: the one set by hand, the one through today's price where that is how it is shown, or its own. */
@@ -219,6 +232,9 @@ export class MacroPage {
   /** An indicator worked out for the days as they are, or as it was before the last change; and its places, turned round nowhere. */
   held(id: string): Ready | null { return this.ready(id) ?? this.#before.get(id) ?? null; }
   placeOf(id: string): Float64Array | null { return this.held(id)?.place ?? null; }
+  stripKeys(): void { this.#stripTools.place(); }
+  /** Where the bells' list opens by itself: at its key in the strip of all signals, or at their gauge while the strip is not drawn. */
+  get bellKey(): HTMLElement { return this.#stripTools.at(TOGETHER, '.mc-belling') ?? this.#allKey.button; }
   /** The tour's hand on a row of the strip of all signals ('' lets go), and how far down the chart that row is. */
   lead(id: string): void { this.#allStrip.lead(id); }
   rowOf(id: string): number | null { return this.#allStrip.rowAt(id); }
@@ -281,8 +297,8 @@ export class MacroPage {
   }
   barsMoved(): void { this.deps.barsMoved(); }
   /** Let go of what is open over the chart, before the live view comes back. */
-  quiet(): void { window.clearTimeout(this.#opening); this.#cards.close(); this.compass.quiet(); this.ahead.quiet(); this.horizon.quiet(); this.#allStrip.quiet(); this.drawing.quiet(); closeMenus(); closePanel(); }
-  hide(): void { this.tour.stop(); this.course.stop(false); this.#shown = false; this.chart.letGo(); this.#cards.close(); this.compass.quiet(); this.ahead.quiet(); this.followed.drop(); this.horizon.quiet(); this.#allStrip.quiet(); this.drawing.hide(); this.#replay.stop(); setHidden(this.root, true); window.clearInterval(this.#timer); countIn(null); }
+  quiet(): void { window.clearTimeout(this.#opening); this.#cards.close(); this.scripts.quiet(); this.compass.quiet(); this.ahead.quiet(); this.horizon.quiet(); this.#allStrip.quiet(); this.drawing.quiet(); closeMenus(); closePanel(); }
+  hide(): void { this.tour.stop(); this.course.stop(false); this.#shown = false; this.chart.letGo(); this.#cards.close(); this.scripts.quiet(); this.scripts.refresh(); this.compass.quiet(); this.ahead.quiet(); this.followed.drop(); this.horizon.quiet(); this.#allStrip.quiet(); this.drawing.hide(); this.#replay.stop(); setHidden(this.root, true); window.clearInterval(this.#timer); countIn(null); }
 
   /** What a hand has chosen: it comes back when the view is opened again (state.ts, `opensOnCoin`). */
   choose(coin: MacroCoin): Promise<void> { this.#picked = true; this.settings.set({ market: { shown: coin, live: this.deps.coin() } }); return this.setCoin(coin); }
@@ -320,15 +336,17 @@ export class MacroPage {
   get #begins(): { readonly on: number; readonly who: string } | null {
     const [, by] = partsOf(this.#coin), { sides, from, n } = this.#days; return n && sides && by !== null && from > sides[0].from ? { on: from, who: by } : null;
   }
-  /** The newest days once a minute, and the on-chain figures of the day under way once an hour. */
+  /** The newest days once a minute; and the on-chain figures of the day under way once an hour, and of one that has ended once it is over for a while. */
   async #freshen(): Promise<void> {
     this.compass.want(); this.horizon.want(); const coin = this.#coin, held = this.#days; if (!held.n) return;
     const newer = await newerDays(coin, held); if (this.#days === held && newer !== held) this.#setDays(newer);
-    if (coin !== 'BTC' || !this.#chain.size || Date.now() - this.#chained < 3_600_000) return; this.#chained = Date.now(); this.#todayAsked = '';
-    const ids = new Set(this.#chain.keys()); for (const q of await newerChain([...this.#chain.values()])) this.#chain.set(q.id, q); this.#grown++; this.#forget(ids); this.#makeBubbles(); this.refresh(); void this.#today();
+    const over = chainDay() !== this.#chainOf; if (coin !== 'BTC' || !this.#chain.size || (!over && Date.now() - this.#chained < 3_600_000)) return; this.#chained = Date.now(); this.#chainOf = chainDay(); this.#todayAsked = '';
+    // Once a day is over they are asked for from the end of the page's own files on: it was under way the last time, and has other figures now.
+    const ids = [...this.#chain.keys()], own = over ? (await Promise.all(ids.map(loadChain))).flatMap(q => q ? [q] : []) : [...this.#chain.values()];
+    for (const q of await newerChain(own)) this.#chain.set(q.id, q); this.#grown++; this.#forget(new Set(ids)); if (this.#coin === 'BTC') { this.#makeBubbles(); this.refresh(); void this.#today(); }
   }
-  /** When the chain was last asked for its newest days. */
-  #chained = 0;
+  /** When the chain was last asked for its newest days, and the last day that was over by then; '' before it was. */
+  #chained = 0; #chainOf = '';
 
   #setDays(days: Days): void {
     const grown = this.#days.n && days.n !== this.#days.n; this.#days = days; this.#forget();
@@ -345,18 +363,18 @@ export class MacroPage {
   // ---- on-chain --------------------------------------------------------------------------------------------------------------------
 
   /** Ask for the series the drawn and pinned indicators need, the drawn ones first; each is worked out as soon as its own are here. */
-  #want(more: readonly string[] = [], quiet = false): void {
+  #want(more: readonly string[] = [], quiet = false, series: readonly string[] = []): void {
     if (this.#coin !== 'BTC') { this.refresh(); return; }
-    const s = this.settings.state, ids = [...more, ...s.on, ...s.pins], names = new Set<string>(); for (const id of ids) for (const c of (id === TOGETHER ? ALL_SIGNALS : indicator(id))?.chain ?? []) names.add(c);
+    const s = this.settings.state, ids = [...more, ...s.on, ...s.pins], names = new Set<string>(series); for (const id of ids) for (const c of (id === TOGETHER ? ALL_SIGNALS : indicator(id))?.chain ?? []) names.add(c);
     if (s.woke) for (const c of WOKE_SERIES) names.add(c);
     const fresh = [...names].filter(c => !this.#asked.has(c)); for (const c of fresh) this.#asked.add(c);
     if (s.holders !== 'off' && !this.#cost) void loadCost('cost').then(c => { if (c && !this.#cost) { this.#cost = c; this.#grown++; this.refresh(); void this.#today(); } });
     if (!fresh.length) return;
     void Promise.all(fresh.map(async c => { const got = await loadChain(c); if (got) { this.#chain.set(c, got); if (!quiet) this.#later(); } else this.#asked.delete(c); })).then(async () => {
       // What did not come is asked for again, a few times.
-      if (fresh.some(c => !this.#chain.has(c)) && this.#again-- > 0) window.setTimeout(() => { if (this.#shown) this.#want(more, quiet); }, 6000);
+      if (fresh.some(c => !this.#chain.has(c)) && this.#again-- > 0) window.setTimeout(() => { if (this.#shown) this.#want(more, quiet, series); }, 6000);
       const held = fresh.flatMap(c => { const q = this.#chain.get(c); return q ? [q] : []; }); if (quiet) this.#restLater(0);
-      this.#chained = Date.now(); for (const q of await newerChain(held)) this.#chain.set(q.id, q); this.#grown++;
+      this.#chained = Date.now(); this.#chainOf ||= chainDay(); for (const q of await newerChain(held)) this.#chain.set(q.id, q); this.#grown++;
       this.#forget(new Set(fresh)); if (quiet) return;
       this.#makeBubbles(); this.refresh();
     });
@@ -408,6 +426,9 @@ export class MacroPage {
     const made = i.make(this.#input()), ready: Ready = { i, made, place: standing(made.read), since: sinceDay(i, this.#days) }; this.#ready.set(id, ready); return ready;
   }
   make(id: string): Ready | null { return this.#make(id); }
+  /** A series of the chain on the days of the chart, null until it is here; and to ask for some, those of these indicators among them (a script reads them by name). */
+  chainOn(id: string): Float64Array | null { return this.#coin === 'BTC' && this.#days.n && this.#chain.has(id) ? this.#input().chain(id) : null; }
+  fetch(ids: readonly string[], series: readonly string[]): void { if (this.#coin === 'BTC') this.#want(ids, false, series); }
   #makeBubbles(): void {
     this.#bubbles = []; if (!this.settings.state.woke || this.#coin !== 'BTC' || WOKE_SERIES.some(c => !this.#chain.has(c)) || !this.#days.n) return;
     const by = wokeBy(this.#input()); for (let d = 0; d < by.length; d++) if (by[d]! >= 500) this.#bubbles.push({ day: d, coins: by[d]! });
@@ -415,10 +436,10 @@ export class MacroPage {
 
   // ---- what is drawn ---------------------------------------------------------------------------------------------------------------
 
-  #candles(): { kind: CandleKind; ink(up: boolean): BatchInk } { return this.candlesIn(this.#palette); }
-  candlesIn(p: Palette): { kind: CandleKind; ink(up: boolean): BatchInk } {
+  #candles(): { kind: CandleKind; ink(up: boolean, script?: string): BatchInk } { return this.candlesIn(this.#palette); }
+  candlesIn(p: Palette): { kind: CandleKind; ink(up: boolean, script?: string): BatchInk } {
     const s = this.deps.store.state, filled = s.chartType === 'candles';
-    return { kind: filled ? 'filled' : s.chartType === 'bars' ? 'bars' : s.chartType === 'outline' ? 'outline' : 'filled', ink: up => { const dir = up ? 'up' : 'down', own = s.candleColors[dir], ink = candleInk(s.candleColors, dir, p, filled || s.chartType === 'line'), tint = own.wick ?? ink.body; return { ...ink, tint, rim: 0, sheer: false } as BatchInk; } };
+    return { kind: filled ? 'filled' : s.chartType === 'bars' ? 'bars' : s.chartType === 'outline' ? 'outline' : 'filled', ink: (up, script = '') => { const dir = up ? 'up' : 'down', own = s.candleColors[dir], ink = candleInk(s.candleColors, dir, p, filled || s.chartType === 'line', script), tint = script || (own.wick ?? ink.body); return { ...ink, tint, rim: 0, sheer: false } as BatchInk; } };
   }
 
   /** Hand the chart all it draws as it is now set. */
@@ -437,19 +458,21 @@ export class MacroPage {
         if (home === 1 && by !== 1) ghosts.push({ id: l.key + GHOST, name: l.name, color, width: k ? 1.1 : 1.8, dashed: false, data: l.data.subarray(0, n), by: 1, home, since, ghost: true }); });
       else strips.push({ id, name: r.i.name(), color, data: r.made.read.subarray(0, n), log: !!r.i.log, place: r.place.subarray(0, n), marks: r.i.marks ?? [], since: Math.max(0, r.since), say: v => r.i.say(v), ...(id === TOGETHER ? { art: this.#allStrip } : {}) });
     }
+    lines.push(...this.scripts.lines()); strips.push(...this.scripts.strips()); for (const l of lines) if (l.own) this.#lineOwner.set(l.id, l.id.split('|')[0]!);
     chart.days = this.#cut; chart.view.scale = s.scale; chart.says = s.axis; chart.grain = s.grain; for (const l of ghosts) this.#lineOwner.set(l.id, this.#lineOwner.get(l.id.slice(0, -GHOST.length))!); chart.lines = [...lines, ...ghosts]; chart.strips = strips; if (!strips.some(q => q.art === this.#allStrip)) this.#allStrip.quiet(); chart.tall = s.tall; chart.dye = this.#dyeNow();
     chart.cost = btc ? this.#cost : null; chart.holders = btc ? s.holders : 'off'; chart.tint = s.tint; chart.ladder = btc && s.ladder && s.holders !== 'off'; chart.halvings = s.halvings && btc;
     chart.turns = s.turns ? [...this.#range(), ...this.#turns.filter(q => q.size >= 0.35)] : []; chart.bubbles = this.#asOf === null ? this.#bubbles : this.#bubbles.filter(b => b.day < n);
     const m = s.measure ? this.ready(s.measure) : null; if (m && chart.measure) chart.measure = { name: m.i.name(), ref: times(m.made.lines[0]!.data, this.by(s.measure)).subarray(0, n) };
     chart.hush('bands', lines.some(l => l.bands)); chart.stay = btc && s.stay ? this.#here.everyDay() : [];
     this.followed.refresh(); this.#fold.refresh(); this.#survived.refresh(); this.#here.refresh(); this.drawing.refresh();
-    this.#say(); this.#place(); this.bar.sync(); chart.invalidate(); this.compass.refresh(); this.ahead.refresh(); this.horizon.refresh();
+    this.#say(); this.#place(); this.bar.sync(); chart.invalidate(); this.compass.refresh(); this.ahead.refresh(); this.horizon.refresh(); this.scripts.refresh();
     if (s.measure === COMPASS && chart.measure && !m) this.measure('');
   }
   /** What there is to see on the chart by now, as a text to compare: a picture made while some of it was still on its way has to be made again. */
-  get contents(): string { const c = this.chart; return [this.#coin, c.days.n, c.cost ? 'cost' : '', this.#votes ? 'votes' : '', ...c.lines.map(l => l.id), ...c.strips.map(q => q.id)].join('|'); }
+  get contents(): string { const c = this.chart; return [this.#coin, c.days.n, c.cost ? 'cost' : '', this.#votes ? 'votes' : '', ...c.lines.map(l => l.id), ...c.strips.map(q => q.id), this.scripts.stamp].join('|'); }
   /** Have another chart show what this one shows, in a theme's colours: the Design Studio's picture of the view. What draws itself (the Compass) keeps to this one, whose room it has measured. */
   mirror(chart: MacroChart, p: Palette): void {
+    chart.scripts = { over: (ctx, room) => this.scripts.over(ctx, room), candle: day => this.scripts.candle(day), follow: () => false };
     const own = this.chart, v = own.view, ink = (id: string, or: string): string => { const i = this.ready(id)?.i; return i ? (this.#inks.get(i.id) ?? i.color)[p.dark ? 1 : 0] : or; };
     chart.days = own.days; chart.decimals = own.decimals; chart.grain = own.grain; chart.cost = own.cost; chart.holders = own.holders; chart.tint = own.tint; chart.halvings = own.halvings; chart.turns = own.turns; chart.bubbles = own.bubbles; chart.stay = own.stay; chart.measure = own.measure; chart.flat = own.flat; chart.auto = own.auto;
     chart.lines = own.lines.map(l => ({ ...l, color: ink(this.#lineOwner.get(l.id) ?? '', l.color) })); chart.strips = own.strips.flatMap(s => s.art ? s.art.still ? [{ ...s, art: s.art.still }] : [] : [{ ...s, color: ink(s.id, s.color) }]); chart.tall = own.tall; chart.dye = this.#dyeNow(p);
@@ -466,11 +489,11 @@ export class MacroPage {
     const { [id]: was, ...rest } = this.settings.state.tall, tall = share !== null ? { ...rest, [id]: share } : was ? rest : { ...rest, [id]: id === TOGETHER ? 0.64 : 0.45 };
     if (done) this.#put({ tall }); else { this.chart.tall = tall; this.#place(); }
   }
-  #place(): void { this.#legend.fit(this.chart.narrow ? this.chart.plotW - (this.chart.striped ? 26 : 12) : 0); this.chart.legendBottom = this.#legend.height + 8 - this.horizon.grown; this.chart.legendFoot = this.#legend.foot + 6; if (!this.horizon.pointed && !this.followed.pointed) this.chart.legendRight = this.#legend.root.offsetWidth + 14; this.#stripTools.place(); this.#axisKeys.place(); this.#replay.place(); const bar = this.#replay.root.offsetHeight; this.chart.footRoom = bar ? bar + 8 : 0; this.#survived.place(); this.drawing.place(); }
+  #place(): void { this.#legend.fit(this.chart.narrow ? this.chart.plotW - (this.chart.striped ? 26 : 12) : 0); this.chart.legendBottom = this.#legend.height + 8 - this.horizon.grown; this.chart.legendFoot = this.#legend.foot + 6; if (!this.horizon.pointed && !this.followed.pointed) this.chart.legendRight = this.#legend.root.offsetWidth + 14; this.#stripTools.place(); this.#axisKeys.place(); this.bells.place(); this.#replay.place(); const bar = this.#replay.root.offsetHeight; this.chart.footRoom = bar ? bar + 8 : 0; this.#survived.place(); this.drawing.place(); }
   #say(): void {
     const day = this.day, rows: LegendLine[] = [];
     for (const id of this.#drawn) { const r = this.ready(id); if (!r?.i.over) continue; const mine = this.chart.lines.filter(l => !l.ghost && this.#lineOwner.get(l.id) === id); if (mine.length) rows.push({ id, name: r.i.name(), short: r.i.short(), by: this.by(id), moved: this.by(id) !== this.home(id), lines: mine, early: r.since > 0 && day < r.since }); }
-    this.#legend.say(rows, day, this.moved); this.horizon.say(); this.followed.say();
+    this.#legend.say(rows, day, this.moved, this.scripts.rows(day)); this.horizon.say(); this.followed.say();
   }
   #sources(short: boolean): string {
     const parts = this.#file?.parts ?? []; if (!parts.length) return ''; const [coin, by] = partsOf(this.#coin), names = (of?: Part['of']): string[] => [...new Set(parts.filter(p => p.of === of).map(p => sourceName(p.name)).reverse())], prices = names(), values = names('market'), supply = names('supply');
@@ -488,6 +511,7 @@ export class MacroPage {
     if (changed.has('scale')) this.chart.auto = true;
     if (changed.has('draw')) this.drawing.settingsChanged();
     if (changed.has('gauge') && changed.size === 1) { this.#dress(); return; }
+    if (changed.has('bells')) { this.bells.changed(); this.#stripTools.place(); if (changed.size === 1) return; }
     if ([...changed].every(k => k === 'draw' || k === 'tools' || k === 'catches' || k === 'ruler')) { this.drawing.sync(); this.bar.sync(); this.chart.invalidate(); return; }
     if (changed.has('on') && this.settings.state.measure && this.settings.state.measure !== COMPASS && !this.settings.state.on.includes(this.settings.state.measure)) { this.measure(''); return; }
     this.refresh();
@@ -518,7 +542,7 @@ export class MacroPage {
   letGo(): boolean {
     if (this.tour.running) { this.tour.stop(); return true; }
     if (this.course.running) { this.course.stop(); return true; }
-    if (this.ahead.letGo()) return true;
+    const ahead = this.ahead.letGo(); if (this.bells.letGo(ahead) || ahead) return true;
     if (this.chart.arcs) { this.chart.arcs = null; this.chart.invalidate(); return true; }
     if (this.chart.band) { this.#survived.clear(); this.chart.invalidate(); return true; }
     if (this.settings.state.measure) { this.measure(''); return true; }
@@ -625,7 +649,7 @@ export class MacroPage {
     const hit = this.chart.bubblesIn().find(b => Math.hypot(b.x - x, b.y - y) <= Math.max(8, b.r)), chart = this.chart;
     if (!hit) {
       // A line that was moved goes back at a double-click, so what a press shows waits for a second one. Where there was no earlier time a press opens its card.
-      if (touch && follow()) return; const on = this.pointerLine(x, y); if (on) { const open = (): void => { if (!follow()) this.about(on, this.#legend.at(on) ?? this.root); }; window.clearTimeout(this.#opening); if (this.by(on) === this.home(on)) open(); else this.#opening = window.setTimeout(open, 280); return; }
+      if (touch && follow()) return; const on = this.pointerLine(x, y); if (on) { const open = (): void => { if (!follow()) this.about(on, this.#legend.at(on) ?? this.root); }; window.clearTimeout(this.#opening); if (scriptOf(on) || this.by(on) === this.home(on)) open(); else this.#opening = window.setTimeout(open, 280); return; }
       if (chart.arcs) { chart.arcs = null; chart.invalidate(); } this.#survived.press(x, y); return;
     }
     if (chart.arcs?.day === hit.day) { chart.arcs = null; chart.invalidate(); return; }
