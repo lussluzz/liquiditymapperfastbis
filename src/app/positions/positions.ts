@@ -18,15 +18,19 @@ import { groupLabel, unreadWords } from './group-words.ts';
 import { pastDays, sizeRows, slotOf, usualOf, type SizeRows, type Usual } from './detail.ts';
 import { positionsLegend, type BarCircles, type LegendBlock } from './legend.ts';
 import { paintGroupStrip, type GroupStrip } from './group-strip.ts';
-import { GroupCircles, checksOf, type LitAt } from './group-circles.ts';
+import { GroupCircles, checksOf, circlesOf, firstOf, unlitWords, type LitAt } from './group-circles.ts';
+import type { LiveFlowPick } from '../live-flows.ts';
 import { DotRun, dotAt, dotKey, dotLines, othersLines, paintDotRun, traderOf, traderWords, type DotHit } from './hover.ts';
-import { RUN_MS, RUN_WAIT_MS, lifePath, lifeRun, paintLifeRun, runAt, type LifeRun, type Ringed, type Round } from './life-path.ts';
+import { RUN_MS, RUN_WAIT_MS, lifePath, lifeRun, paintLifeRun, runAt, runMsOf, type LifeRun, type Ringed, type Round } from './life-path.ts';
+import { PING_MS, edgeOf, entryAt, paintEdgePlate, paintOrderMark, paintPing, paintWay, wayToStep, type Plate, type StepPoint } from './named.ts';
+import type { Named } from './named-link.ts';
+import type { OpenOf } from './open-traders.ts';
 import { isStale, lifeLines, orderLines } from './life-words.ts';
 import { lifeWorth } from './lives.ts';
 import type { Clicked, TraderRings } from './trader/card.ts';
 import { FAVOURITE_STAR_RADIUS, normalizeAddress, splitFavouriteStars, starPoints, type FavouriteDot, type FavouriteRings, type StarCenter } from './trader/favourites.ts';
 import { LIVES_DAYS, LivesSource } from './lives-source.ts';
-import { FOUND_BEFORE_MS, FOUND_WITHIN_MS, LiveOrders, carriedOn, forgetGone, liveDots, seenLast, seenTwice, whoseOf, type CheckDot, type LivePosition, type Found } from './live-orders.ts';
+import { FOUND_BEFORE_MS, FOUND_WITHIN_MS, LiveOrders, carriedOn, forgetGone, liveDots, seenLast, seenTwice, whoseOf, type CheckDot, type LivePosition, type Found, goneBy } from './live-orders.ts';
 import type { Print } from '../prints.ts';
 import { pageNow } from '../replay/clock.ts';
 import type { InfoLine } from '../infobox.ts';
@@ -50,6 +54,8 @@ export interface PositionsEnv {
   bubbles?: () => readonly (Round & { print?: { t: number; id: string } })[];
   /** The map's Live button in the plot's px, null while it is away: the words by the ring at the price now stand clear of it. */
   live?: () => Area | null;
+  /** Where a step's circle stands on the column beside the map now, null while it is not drawn, and the map's legend, which a plate at the plot's edge keeps clear of. */
+  stepDrawn?: (key: string) => StepPoint | null; legend?: () => { right: number; bottom: number };
 }
 /** What is under the pointer, as its box and what it draws on the pointer's layer; `moving`: its line is still running. */
 export interface Pointed { lines: InfoLine[]; moving: boolean; /** The line, where it runs on from what is pointed at, and whether its box would better stand over it. */ line?: LifeRun['px']; over?: boolean; paint(ctx: CanvasRenderingContext2D): void }
@@ -436,19 +442,61 @@ export class Positions {
     this.#strip = next;
     this.#told();
   }
+  /** What the pane last said is pointed at and held there, and the group of the flow column's By trader row a mouse rests on: each says its own, and neither undoes the other's. */
+  #pane: { at: LitAt | null; held: LitAt | null } = { at: null, held: null };
+  #row: LiveFlowPick | null = null;
+  /** That row was clicked and no pointer is on it. */
+  #rowKept = false;
   /** The group named in the pane whose circles stand out, and the bar they are of (`GroupCircles.say`): the map draws again only for another group. */
-  light(at: LitAt | null, held: LitAt | null = null): void { if (this.circles.say(at, held, this) || (this.#narrow !== null) !== this.#narrowed) this.#told(); }
+  light(at: LitAt | null, held: LitAt | null = null): void {
+    // A bar clicked in the pane takes the place of an order of the Tape held on the chart: one thing is held at a time.
+    const was = this.#pane.held;
+    if (held && (was === null || JSON.stringify(was) !== JSON.stringify(held))) this.onHeld();
+    this.#pane = { at, held }; this.#say();
+  }
+  onHeld: () => void = () => {};
+  /** The group of the By trader row pointed at, or `kept` by a click (panes/cvd-pane.ts), said again at each of the column's drawings; null: none. Its circles stand out, over what the pane lights (`firstOf`). */
+  pointRow(pick: LiveFlowPick | null, kept = false): void { if (!pick && !this.#row) return; this.#row = pick; this.#rowKept = kept; this.#say(); }
+  #say(): void { const { at, held } = firstOf(this.#row, this.#pane, this, this.#rowKept); if (this.circles.say(at, held, this) || (this.#narrow !== null) !== this.#narrowed) this.#told(); }
+  /** Whether the circles lit are those of a By trader row pointed at: a bar held in Flow history gives way to them, as to every row of the column. A row kept by a click let go of that bar, and gives way to one pointed at. */
+  get rowLit(): boolean { return !this.#rowKept && this.rowShows; }
+  /** Whether the map shows circles of the By trader row pointed at or kept. */
+  get rowShows(): boolean { return this.drawn && this.#lane !== null && circlesOf(this.#row, this) !== null; }
+  /** Whether a By trader row has circles to light at all: they are drawn, and its group is one the files tell. */
+  canLight(pick: LiveFlowPick): boolean { return this.drawn && circlesOf(pick, this) !== null; }
+  #rowHeld: { key: string; at: number; words: string } | null = null;
+  /**
+   * What the map shows of the By trader row pointed at, for the row's box: how many of its group's circles, or why none. '' where there is nothing to say of it: no row,
+   * the files on their way, or another choice (the Range panel's, a box's lines) lighting the map.
+   */
+  rowWords(): string {
+    const row = this.#row;
+    if (!row) return '';
+    if (!this.drawn) return this.switchState === 'off' ? t('Switch on PnL positions and this group\'s positions light up on the chart.') : this.shown && this.absent === 'replay' ? t('PnL positions show the live market only.') : '';
+    const dark = unlitWords(row, null, this), group = circlesOf(row, this);
+    if (dark || !group || !this.#view || !this.drawnSets().length || this.#pick || this.#lined || this.#hushed || this.#oneLit) return dark;
+    // Counted once a second at the most while only the view moves: it does at every frame while it follows the market, and Everyone's can be hundreds of thousands.
+    const key = `${this.#drawnKey}|${group}`, now = performance.now();
+    if (this.#rowHeld?.key !== key || now - this.#rowHeld.at > 900) {
+      const n = this.#inView(group, () => ({ from: -Infinity, to: Infinity }));
+      this.#rowHeld = { key, at: now, words: n ? tn(n, '{n} position lit on the chart', '{n} positions lit on the chart', { n: fixedFormat(0).format(n) })
+        : [t('None of its positions is in this view.'), this.#unreadIn(group)].filter(Boolean).join(' ') };
+    }
+    return this.#rowHeld.words;
+  }
   /** The group the pane lights, while nothing of the Range panel's is lit over it; null too where none of its circles is in view (`#blank`). */
   get #lane(): LitGroup | null { const group = this.#named; return group !== null && this.#anyInView(group) ? group : null; }
   /** The group named in the pane, whether or not it has a circle to light: none while the Range panel lights its own, a box's lines are drawn, or a flow row has its orders lit. */
-  get #named(): LitGroup | null { return this.#pick || this.#lined || this.#hushed ? null : this.circles.group; }
+  get #named(): LitGroup | null { return this.#pick || this.#lined || this.#hushed || this.#oneLit || this.#rowYields ? null : this.circles.group; }
+  /** A By trader row kept gives way to a block or a line of the New positions pane, for as long as that is pointed at. */
+  get #rowYields(): boolean { return this.#rowKept && !this.#pane.at && this.#active !== null; }
   #hushed = false;
   /** A group held in the pane gives way while a row of the flow column has its orders lit on the map, and a box's lines go quiet: one thing is lit at a time, the newest pointed at. */
   hush(on: boolean): void { if (on === this.#hushed) return; this.#hushed = on; if (this.circles.group || this.#lined) this.#told(); }
   /** The group named where the view holds none of its circles: the map stays as at rest and the legend says it, never all else dimmed with nothing lit. */
   get #blank(): LitGroup | null { const group = this.#named; return group !== null && !this.#anyInView(group) ? group : null; }
   /** The bar of the pane shaded across the map (HeatPane `paneBar`): none while the Range panel's are lit over it, a box's lines are drawn, or its group gives way. */
-  get bar(): GroupCircles['bar'] { return this.#pick || this.#lined || this.#hushed ? null : this.circles.bar; }
+  get bar(): GroupCircles['bar'] { return this.#pick || this.#lined || this.#hushed || this.#oneLit ? null : this.circles.bar; }
   /** Every time a circle stands at, whatever its group and size (the checks that first saw them): read once per version of the files. */
   #checks: { version: number; times: Float64Array } | null = null;
   get checks(): Float64Array {
@@ -507,7 +555,7 @@ export class Positions {
   /** Whether the map's last drawing dimmed the group for one bar's. */
   #narrowed = false;
   /** Whether the map's last drawing lit any circle, of a lane or of a New positions block: what is drawn over them steps back then (HeatPane `circlesLit`). The Range panel's groups have a veil of their own (`layer.spot`). */
-  get circlesLit(): boolean { return this.drawn && this.layer.lit; }
+  get circlesLit(): boolean { return this.drawn && this.layer.lit && !this.#oneLit; }
   setAverages(next: RangeAverages | null): void {
     const was = this.#averages;
     if (was === next || (was && next && was.t0 === next.t0 && was.t1 === next.t1 && was.long === next.long && was.short === next.short)) return;
@@ -737,7 +785,7 @@ export class Positions {
     // As tall as at rest, so what stands under the legend keeps its place as lanes are pointed at; taller only where the words need it.
     // Named with no circle in view: the map is as at rest, so its rows are too, and the sentence says why nothing lit.
     const own = this.#own, note = !lane ? '' : !own ? this.#noteOf(lane) : this.#narrow ? '' : t('The whole group stays lit.');
-    const lit = positionsLegend(ctx, lane ? { ...o, group: lane, lanes: this.prefs.value.view === 'flow', ...(own ? { bar: own } : {}), note }
+    const lit = positionsLegend(ctx, lane ? { ...o, group: lane, lanes: this.rowShows || this.prefs.value.view === 'flow', ...(own ? { bar: own } : {}), note }
       : { ...o, group: this.group, instead: [t('{group}: none of its positions is in this view.', { group: groupLabel(blank!) }), this.#unreadIn(blank!)].filter(Boolean).join(' ') });
     return { ...lit, height: Math.max(lit.height, rest.height) };
   }
@@ -783,18 +831,22 @@ export class Positions {
   }
   /** The map's hook (HeatPane `positionsLayer`): the dots of the chosen traders, before the candles, and what the view needs asked for. */
   paintOnMap(ctx: CanvasRenderingContext2D, view: Bounds, pw: number, ph: number, dpr: number): void {
-    this.layer.lit = false; this.#narrowed = false;
+    this.layer.lit = false; this.#narrowed = false; this.#oneLit = false;
     if (!this.drawn) return;
     // The graphics card's program is built beside the page while the files come (gl-build.ts): asked now, it is ready by the first picture.
     this.layer.prepare();
     const want = this.#wantSpan(view);
     this.source.want(want.t0, want.t1); this.lives?.want(want.t0, want.t1); this.live?.want(view.t0, view.t1);
     this.#view = { t0: view.t0, t1: view.t1, p0: view.p0, p1: view.p1 };
+    // One named by another part of the page, its circle in view: every other circle steps back, a lane's among them.
+    const one = this.one()?.life ?? null;
+    this.#oneLit = one !== null && !this.#pick && !this.#lined && edgeOf(this.#placeOf(one, view, pw, ph), pw, ph) === null;
     const lane = this.#lane;
     if (!this.drawnSets().length) return;
     // One bar's circles stand over the rest of their own group's, dimmed (`paintBar`, on the pointer's layer). One of the eight stands over the half
     // of the traders it is part of, dimmed the same, so moving along the eight keeps one ground under them (and one picture).
-    const quiet = this.#narrowed = this.#narrow !== null;
+    this.#narrowed = this.#narrow !== null;
+    const quiet = this.#narrowed || this.#oneLit;
     this.layer.paint(ctx, { view, pw, ph, palette: this.#palette, dpr, ...this.#layered, group: lane ? halfOf(lane) : this.group, quiet,
       active: this.#pick || this.#lined || quiet ? null : lane ? { from: -Infinity, to: Infinity, group: lane, ...(halfOf(lane) !== lane ? { over: true as const } : {}) } : this.#active });
   }
@@ -804,6 +856,97 @@ export class Positions {
   paintBar(ctx: CanvasRenderingContext2D, view: Bounds, pw: number, ph: number, dpr: number): void {
     const lane = this.#lane, own = this.drawn && this.#narrowed ? this.#narrow : null;
     if (lane && own) this.layer.light(ctx, { view, pw, ph, palette: this.#palette, dpr, ...this.#layered, group: lane, span: { ...this.#spanOf(own), group: lane } });
+    this.#paintOne(ctx, view, pw, ph);
+  }
+
+  // ---- one position that another part of the page names (named-link.ts) ------------------------------------------------------------------
+
+  /** Which, whether or not the circles are drawn (main.ts); and the pointer's layer drawn again, while its line runs. */
+  one: () => Named | null = () => null;
+  again: () => void = () => {};
+  /** Whether the map's last drawing dimmed the circles for it. */
+  #oneLit = false;
+  #oneSince: { key: string; at: number } | null = null;
+  /** Since when it is held: a click is answered by a ring that spreads from the position's circle, since pointing drew the rest already. */
+  #heldSince: { key: string; at: number } | null = null;
+  #plate: (Plate & { life: Life }) | null = null;
+  /** Where the map goes to a position's circle (main.ts). */
+  onPlate: (life: Life) => void = () => {};
+  /** Whether the plate at the plot's edge is at (`x`, `y`): it leads to the circle out of the view. */
+  plateAt(x: number, y: number, click: boolean): boolean {
+    const p = this.#plate;
+    if (!p || x < p.x || x > p.x + p.w || y < p.y || y > p.y + p.h) return false;
+    if (click) this.onPlate(p.life);
+    return true;
+  }
+  /** Where a position's circle stands, as large as it is drawn. */
+  #placeOf(life: Life, view: Bounds, pw: number, ph: number): Ringed {
+    return { x: (life.t - view.t0) / (view.t1 - view.t0) * pw, y: (view.p1 - life.first) / (view.p1 - view.p0) * ph, r: dotRadius(lifeWorth(life)), ink: life.side > 0 ? this.#palette.bid : this.#palette.ask };
+  }
+  /** Its circle ringed and its line to now, as when it is pointed at; then on to the step it waits at (`wayToStep`), or the order at its own moment and price. */
+  #paintOne(ctx: CanvasRenderingContext2D, view: Bounds, pw: number, ph: number): void {
+    const one = this.one(), p = this.#palette;
+    this.#plate = null;
+    if (!one || pw < 2 || ph < 2) { this.#oneSince = this.#heldSince = null; return; }
+    const clock = performance.now(), rests = still(), { life, step, order } = one;
+    if (this.#oneSince?.key !== one.key) this.#oneSince = { key: one.key, at: clock };
+    if (!one.held) this.#heldSince = null; else if (this.#heldSince?.key !== one.key) this.#heldSince = { key: one.key, at: clock };
+    const gone = clock - this.#oneSince.at, yOf = (price: number): number => (view.p1 - price) / (view.p1 - view.p0) * ph, xOf = (t: number): number => (t - view.t0) / (view.t1 - view.t0) * pw;
+    let moving = false;
+    if (life) {
+      const ring = this.#placeOf(life, view, pw, ph), out = edgeOf(ring, pw, ph), { run, price } = this.#follow(life, ring, view, pw, ph), ms = gone + RUN_WAIT_MS;
+      if (!out) { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, ph); ctx.clip(); ctx.beginPath(); ctx.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2); ctx.fillStyle = ring.ink; ctx.fill(); ctx.restore(); }
+      paintLifeRun(ctx, ring, run, runAt(ms, rests, run.ms), pw, ph, p, t('added'), this.env.bubbles?.());
+      moving = !rests && gone < run.ms;
+      const ping = this.#heldSince && !order && !out && !rests ? Math.min(1, (clock - this.#heldSince.at) / PING_MS) : 1;
+      if (ping < 1) { paintPing(ctx, ring, ping, pw, ph); moving = true; }
+      if (step && !life.end) {
+        const to = this.env.stepDrawn?.(step.key) ?? { x: pw, y: yOf(step.price) }, now = pageNow();
+        const way = wayToStep({ now: { x: xOf(now), y: price === null ? null : yOf(price) }, step: to, pw, ph }), long = (way.up ? Math.abs(way.up.y1 - way.up.y0) : 0) + way.level.x1 - way.level.x0, takes = runMsOf(long);
+        const k = rests ? 1 : Math.max(0, Math.min(1, (gone - run.ms) / takes));
+        paintWay(ctx, way, 1 - (1 - k) ** 3, ring.ink, step.ink, p.bg);
+        moving ||= k < 1;
+      }
+      if (out) {
+        const legend = this.env.legend?.(), clear = legend && out.x < legend.right ? legend.bottom + 18 : 0;
+        const plate = paintEdgePlate(ctx, { ...out, y: Math.max(out.y, clear) }, life, ring.ink, p, pw, ph);
+        this.#plate = one.held ? { ...plate, life } : null;
+      }
+    }
+    if (order) {
+      const x = xOf(order.t), y = yOf(order.price), ping = rests ? 1 : Math.min(1, gone / PING_MS);
+      if (x >= 0 && x <= pw && y >= 0 && y <= ph) {
+        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, ph); ctx.clip();
+        paintOrderMark(ctx, x, y, order.buy, order.buy ? p.candleUp : p.candleDown, p, ping, life && order.t > life.t ? yOf(entryAt(life, order.t)) : null);
+        ctx.restore();
+        moving ||= ping < 1;
+      }
+    }
+    if (moving) requestAnimationFrame(() => { this.again(); });
+  }
+  /** A position read from the trades as its circle stands, by its number: the one an order of the Tape opened, changed or closed. */
+  livedOf(id: number): Life | null { const p = this.live?.positionOf(id); return p ? this.#lifeOf(p, this.#drawn().later) : null; }
+  #openHeld: { key: string; open: Map<string, OpenOf | 'gone' | null> } | null = null;
+  /** The position `address` holds open on that side among those read from the trades (open-traders.ts); `gone` where the newest of theirs has closed or is on the other side; null where they tell of none. */
+  openOf(address: string, long: boolean): OpenOf | 'gone' | null {
+    if (!this.live) return null;
+    const who = `${address}|${long}`;
+    if (this.#openHeld?.key !== this.#drawnKey) this.#openHeld = { key: this.#drawnKey, open: new Map() };
+    const known = this.#openHeld.open.get(who);
+    if (known !== undefined) return known;
+    const { later, fresh, freshIds } = this.#drawn(), all = this.live.positions;
+    let open: OpenOf | 'gone' | null = goneBy(all, address, long) ? 'gone' : null;
+    for (let i = all.length - 1; i >= 0 && !open; i--) {
+      const p = all[i]!;
+      if (p.address !== address || p.long !== long || p.end) continue;
+      const life = this.#lifeOf(p, later);
+      if (life.end || life.stopped) continue;
+      // Opened by its check's row where one found it, as a click on its circle does (`click`).
+      const by = this.#whose(p), at = freshIds.indexOf(p.id), day = at < 0 ? 0 : fresh?.lifeDay?.[at] ?? 0, row = at < 0 ? 0 : fresh?.lifeId?.[at] ?? 0;
+      open = { life, group: traderWords(by.group, by.band), key: day > 0 && row > 0 ? { day: dayText(day), id: row } : null, live: day > 0 && row > 0 ? null : { id: p.id, address } };
+    }
+    this.#openHeld.open.set(who, open);
+    return open;
   }
   /** The circles of the bar clicked, as a span: those of the checks that cover it, and of the positions the trades told, those opened in it. */
   #spanOf(own: BarCircles): { from: number; to: number; live?: { from: number; to: number } } {

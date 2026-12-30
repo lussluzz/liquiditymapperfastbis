@@ -25,6 +25,12 @@
  *
  * Circles are positions still open; the lanes are what was bought and sold, closing included. So both sides of them are lit whatever the bar did,
  * and the legend says they are not the orders (legend.ts).
+ *
+ * A row of the flow column's By trader view lights its group the same way since 2026-12-29 (Karl: "the by trader views are not synchronized with the PNL
+ * positions"): its lines are the lanes' own figures added up. The whole group, over whatever the pane holds (`firstOf`).
+ *
+ * Both are kept by a click, whole, while the pointer goes on to the chart (Karl, 2026-12-30: "click on one row and then it keeps being selected and only those
+ * stand out, and I can study them on the main chart"): a lane, and then one of its bars, which lights that bar's circles alone as before; and a row of the column.
  */
 import { t } from '../i18n.ts';
 import type { LiveFlowPick } from '../live-flows.ts';
@@ -79,7 +85,17 @@ export function checksOf(checks: Float64Array, bar: { from: number; to: number }
  */
 export interface LitAt { pick: LiveFlowPick | null; bar?: { from: number; to: number } | null; held?: boolean; own?: { from: number; to: number } | null }
 
-/** What the pane says is lit on the map. */
+/**
+ * What is lit of the two that can name a group: the row of the flow column's By trader view a mouse rests on (`row`), and what the positions pane says.
+ * The row is the newest choice, so all of the pane's gives way to it, the bar shaded too, and is back once the pointer leaves; a row without circles of
+ * its own (Unlabelled) leaves the pane's as it is. `kept`: the row was clicked and no pointer is on it, so it is what is held, and what the pane points at goes first.
+ */
+export function firstOf(row: LiveFlowPick | null, pane: { at: LitAt | null; held: LitAt | null }, told: Told, kept = false): { at: LitAt | null; held: LitAt | null } {
+  if (!circlesOf(row, told)) return pane;
+  return kept ? { at: circlesOf(pane.at?.pick, told) ? pane.at : null, held: { pick: row } } : { at: { pick: row }, held: null };
+}
+
+/** What the pane, or the flow column's row, says is lit on the map. */
 export class GroupCircles {
   #group: LitGroup | null = null;
   #own: { from: number; to: number } | null = null;

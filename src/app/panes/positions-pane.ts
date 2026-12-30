@@ -253,7 +253,7 @@ export class PositionsPane extends TimePane {
         positions.prefs.set({ hiddenLanes: [...hidden] });
       } else {
         this.#solo = this.#solo === id ? null : id;
-        this.#moCell = null;
+        this.#moPin = null; this.#moCell = null; // as a click along the lane: the whole of it, or none
         if (this.#solo !== null) {
           this.#unlock(id);
           this.onHold?.();
@@ -316,15 +316,15 @@ export class PositionsPane extends TimePane {
     // Market orders: Esc lets go of the bar pinned, then of the group locked; the arrow keys step the bar pinned. What is held and not drawn (a view
     // that ends before the recording, a bar the view has left) waits there and takes no key: Esc and the arrows go to what is on the screen.
     document.addEventListener('keydown', e => {
-      if (!this.#inFlowView || this.#laneLayer.hidden || (this.#moPin === null && this.#moLock === null) || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (!this.#inFlowView || !this.#takesEsc || (this.#moPin === null && this.#moLock === null) || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       const at = document.activeElement;
-      if ((at instanceof HTMLInputElement && at.type !== 'checkbox') || at instanceof HTMLSelectElement || at instanceof HTMLTextAreaElement || document.querySelector('dialog[open], .look-studio-host')) return;
+      if ((at instanceof HTMLInputElement && at.type !== 'checkbox') || at instanceof HTMLSelectElement || at instanceof HTMLTextAreaElement || document.querySelector('dialog[open], .menu, .look-studio-host')) return;
       if (e.key === 'Escape') {
         // A bar the view has left shows nothing held: it goes with what Esc visibly lets go of.
         const shown = this.#moPin !== null && this.#moShown, locked = this.#moLock !== null;
         this.#moPin = null; this.#moCell = null; if (!shown) this.#moLock = null;
         this.#unpinTouch();
-        this.invalidate(); if (shown || locked) e.preventDefault();
+        this.invalidate(); if (shown || locked || this.isCovered) e.preventDefault();
         return;
       }
       if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || this.#moPin === null || !this.#moShown || this.#moStep === null) return;
@@ -334,7 +334,7 @@ export class PositionsPane extends TimePane {
     // Esc shows every lane again after one was shown alone.
     document.addEventListener('keydown', e => {
       const at = document.activeElement;
-      if (!this.#inFlowView || this.#laneLayer.hidden || this.#solo === null || e.key !== 'Escape' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || (at instanceof HTMLInputElement && at.type !== 'checkbox') || at instanceof HTMLSelectElement || at instanceof HTMLTextAreaElement || document.querySelector('dialog[open], .look-studio-host')) return;
+      if (!this.#inFlowView || !this.#takesEsc || this.#solo === null || e.key !== 'Escape' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || (at instanceof HTMLInputElement && at.type !== 'checkbox') || at instanceof HTMLSelectElement || at instanceof HTMLTextAreaElement || document.querySelector('dialog[open], .menu, .look-studio-host')) return;
       this.#solo = this.#named = this.#focused = null; this.#laneKey = ''; this.#unpinTouch(); this.invalidate(); e.preventDefault(); // the name pressed lets go with it
     });
     // New positions: the same two keys for the block pinned, while it is in view; the arrows stop at the first and last block there.
@@ -407,22 +407,35 @@ export class PositionsPane extends TimePane {
   #unsolo(lane: string | null): void { if (this.#solo !== null && this.#solo !== lane) { this.#solo = null; this.#laneKey = ''; } }
 
   /**
-   * A click in Market orders: on the table it is the table's (a row locks its group, `#lockRow`); on a lane's bar it pins that time and keeps that
-   * lane's circles lit (`#moCell`), at the same time in another lane it moves there, and on the same bar again, or beside the bars, it lets go. Not the end of a drag that moved the axis (`rangeGesture`), nor the click a
-   * finger's tap on a row ends in.
+   * A click in Market orders: on the table it is the table's (a row locks its group, `#lockRow`). On a lane, wherever along it, it keeps the whole lane, as its name
+   * does (`#solo`): its circles stay lit while the pointer goes on to the chart (Karl, 2026-12-30: "click on one row and then it keeps being selected and only those
+   * stand out, and I can study them on the main chart"). On a bar of the lane kept it pins that time and lights that bar's circles alone (`#moCell`); on the same
+   * bar again, or beside the bars of the lane kept, it lets go of both. Not the end of a drag that moved the axis (`rangeGesture`), nor the click a finger's tap on a
+   * row ends in.
    */
   #flowClick(e: MouseEvent): void {
     const r = this.canvas.getBoundingClientRect(), x = e.clientX - r.left - leftGutter(this.store.state), y = e.clientY - r.top;
     const tapped = performance.now() - this.#tappedAt < 800;
     this.#tappedAt = -Infinity;
-    if (tapped || this.#onTable(x, y)) return;
+    // No lanes on the screen (before the recording): none is clicked. The second click of a double one, which makes the pane large, changes nothing held.
+    if (tapped || this.#onTable(x, y) || this.#laneLayer.hidden || e.detail > 1) return;
     const step = this.#moStep, held = this.#moRange;
     const t = x < 0 || step === null ? null : Math.floor(this.view.tOf(Math.min(x, this.plotW), this.plotW) / step) * step;
     const lane = this.#moLanes.ids[laneAt(this.#moLanes.boxes, y)] ?? null;
+    // Another lane than the one kept (alone, or with a group of it locked): that one is, whole.
+    if (t !== null && lane !== null && this.#solo !== lane && this.#laneOfLock() !== lane) { this.#keepLane(lane); return; }
     const again = t !== null && this.#moPin !== null && step !== null && Math.floor(this.#moPin / step) * step === t && (lane === null || lane === this.#moClicked);
     this.#moPin = t !== null && lane !== null && !again && held?.slots.some(s => s.t === t) ? t : null; // a lane switched off has no bars
     this.#moCell = this.#moPin === null ? null : lane;
-    if (this.#moPin !== null && lane !== null) { this.#unsolo(lane); this.#unlock(lane); this.onHold?.(); } else if (again) this.#unpinTouch();
+    if (this.#moPin !== null && lane !== null) { this.#unsolo(lane); this.#unlock(lane); this.onHold?.(); }
+    else if (again || lane !== null) { this.#moLock = null; this.#unsolo(null); this.#unpinTouch(); }
+    this.invalidate();
+  }
+  /** Keep a whole lane: its circles lit, the other lanes stepping back, until it is let go of. The newest choice, so a bar clicked and a group of another lane go. */
+  #keepLane(lane: string): void {
+    this.#moPin = null; this.#moCell = null; this.#moLock = null; this.#solo = lane; this.#laneKey = '';
+    this.#unpinTouch();
+    this.onHold?.();
     this.invalidate();
   }
 
@@ -463,15 +476,33 @@ export class PositionsPane extends TimePane {
     this.invalidate();
   }
 
-  /** Let go of the inspector and the lit block (the pane is hidden, or covered by a maximized one). */
+  /**
+   * What a click keeps lit in Market orders while a maximized pane covers this one: it was kept to be studied on the chart, which is what was enlarged
+   * (Karl, 2026-12-30). Null: nothing.
+   */
+  #keptAway: LitAt | null = null;
+  get #keeps(): boolean { return this.#solo !== null || this.#moPin !== null || this.#moLock !== null; }
+  /** Whether the keys that let go of a lane, a group or a bar are this pane's: its lanes are in sight, or what was kept in them still lights the chart. */
+  get #takesEsc(): boolean { return !this.#laneLayer.hidden || (this.isCovered && this.#keptAway !== null); }
+  /** Covered, nothing is drawn: what is let go of meanwhile goes out on the chart here. */
+  override invalidate(urgent = false): void {
+    super.invalidate(urgent);
+    if (!this.isCovered || !this.#keptAway) return;
+    // A bar let go of in the lane kept gives way to the whole lane.
+    const held = !this.#keeps ? null : this.#moPin === null && this.#keptAway.bar ? { pick: this.#keptAway.pick } : this.#keptAway;
+    if (held !== this.#keptAway) { this.#keptAway = held; this.positions.light(null, held); }
+  }
+  /** Let go of the inspector and the lit block (the pane is hidden, or covered by a maximized one: what a click keeps lit in Market orders stays then). */
   protected override undrawn(): void {
+    this.#keptAway = this.isCovered && this.#inFlowView && this.#keeps ? this.#lit?.held ?? null : null;
     this.#detailShown(null);
-    this.positions.light(null);
+    this.positions.light(null, this.#keptAway);
     this.#line = null;
     this.#pauseLiveFlows();
     this.#table.clear(); this.#table.release();
     this.#flowTable.clear(); this.#flowTable.release();
-    this.#moPin = null; this.#moShown = false; this.#moCell = null; this.#moLock = null; this.#solo = null; this.#pinned = null; // a hidden pane takes no arrow keys or Esc
+    this.#moShown = false; this.#pinned = null; // a hidden pane takes no arrow keys or Esc
+    if (!this.#keptAway) { this.#moPin = null; this.#moCell = null; this.#moLock = null; this.#solo = null; }
     this.#lanesShown(false);
     this.#card.hide(); this.#inspector.hide(); this.#groupsPanel?.close(); this.positions.setActive(null);
   }
